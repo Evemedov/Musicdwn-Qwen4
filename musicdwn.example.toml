@@ -1,0 +1,69 @@
+# musicdwn example configuration.
+#
+# Copy to `musicdwn.toml` and adjust.  Precedence: CLI flags > environment
+# variables > this file > defaults.  Relative paths are resolved against the
+# directory containing this file.
+
+[general]
+# Output directory (default: musics/ next to the script).
+output_dir = "musics"
+
+# yt-dlp output template syntax — delegated to yt-dlp itself, so %-escaping,
+# restricted filenames and path sanitization behave exactly like `yt-dlp -o`.
+# Placeholders: %(artist)s %(title)s %(ext)s %(album)s ...
+# Nested fields: %(tags.0)s   Literal percent: %%
+outtmpl = "%(artist)s/%(title)s.%(ext)s"
+
+# Audio format: opus (best audio, native) | m4a | mp3 (converted via ffmpeg).
+format = "opus"
+
+# Netscape cookies.txt for YouTube (optional but recommended).
+# cookies = "cookies.txt"
+
+# Lyric embedding: metadata (tags inside the file, default) | sidecar (.lrc/.txt).
+embed_mode = "metadata"
+
+# Log level: DEBUG | INFO | WARNING (default) | ERROR | CRITICAL
+log_level = "WARNING"
+
+# Duration mismatch tolerance (seconds) for disambiguating candidate matches.
+duration_tolerance = 10
+
+[providers]
+# Provider order per lyrics type; the first provider yielding the sought type
+# wins.  Types are sought strictly: word-synced → line-synced → plain.
+order = [
+  "subsonic",
+  "jellyfin",
+  "plex",
+  "spotify",
+  "ytmusic",
+  "lrcred",
+  "lrclib",
+  "kugou",
+  "netease",
+]
+
+# --- Media server credentials (optional) ---------------------------------
+# Values may also come from environment variables (shown in comments); env
+# variables take precedence over this file.  No secrets are hardcoded.
+
+[subsonic]
+# url = "https://audio.example.org"
+# username = "user"          # SUBSONIC_USERNAME
+# password = "secret"        # SUBSONIC_PASSWORD
+url = ""
+username = ""
+password = ""
+
+[jellyfin]
+# url = "https://jellyfin.example.org"
+# token = "xxxxxxxxxxxx"     # JELLYFIN_TOKEN
+url = ""
+token = ""
+
+[plex]
+# url = "http://localhost:32400"
+# token = "xxxxxxxxxxxx"     # PLEX_TOKEN
+url = ""
+token = ""

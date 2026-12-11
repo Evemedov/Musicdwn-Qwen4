@@ -1,0 +1,6 @@
+**/__pycache__/
+musics/
+cookies.txt
+.venv/
+.pytest_cache/
+musicdwn.toml

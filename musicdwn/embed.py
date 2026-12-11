@@ -1,0 +1,269 @@
+"""Lyrics embedding into audio files (metadata or sidecar) with validation.
+
+Tag scheme
+----------
+=================  ==========================  ===============================
+type               opus/ogg (Vorbis comment)   mp3 (ID3)
+=================  ==========================  ===============================
+plain              ``LYRICS``                  ``USLT``
+line-synced        ``SYNCEDLYRICS`` (LRC)      ``USLT`` (desc SYNCEDLYRICS)
+word-synced        ``LYRICS_WORD`` (custom,    ``TXXX:LYRICS_WORD`` (custom,
+                   enhanced LRC with nested    enhanced LRC with nested
+                   word timestamps)            word timestamps)
+=================  ==========================  ===============================
+
+m4a files carry the same three names as ``----:com.apple.iTunes:<NAME>``
+freeform atoms (written via mutagen, so the file is never corrupted).
+``sidecar`` mode writes ``.lrc`` (synced/word) or ``.txt`` (plain) next to
+the audio file without touching tags.
+
+After writing, every file is re-opened and read back (mutagen, plus ffprobe
+for container integrity) before the run is considered successful.
+"""
+
+from __future__ import annotations
+
+import logging
+import shutil
+import subprocess
+from pathlib import Path
+from typing import Optional
+
+from .providers.models import Lyrics, LyricsType
+
+log = logging.getLogger(__name__)
+
+TAG_PLAIN = "LYRICS"
+TAG_SYNCED = "SYNCEDLYRICS"
+TAG_WORD = "LYRICS_WORD"
+
+_OGG_EXTS = {".opus", ".ogg", ".oga"}
+_MP4_EXTS = {".m4a", ".mp4", ".aac", ".m4b"}
+_MP3_EXTS = {".mp3"}
+
+
+class EmbedError(RuntimeError):
+    """Raised when lyrics cannot be embedded or fail validation."""
+
+
+def _render(lyrics: Lyrics) -> str:
+    """Tag payload for the lyrics type: enhanced LRC for word, LRC/plain else."""
+    if lyrics.type == LyricsType.WORD:
+        return lyrics.to_lrc()  # enhanced LRC with nested word timestamps
+    if lyrics.type == LyricsType.SYNCED:
+        return lyrics.to_lrc()
+    return lyrics.to_plain()
+
+
+def _tag_name(lyrics: Lyrics) -> str:
+    return {
+        LyricsType.PLAIN: TAG_PLAIN,
+        LyricsType.SYNCED: TAG_SYNCED,
+        LyricsType.WORD: TAG_WORD,
+    }[lyrics.type]
+
+
+# ---------------------------------------------------------------------- #
+# Container writers
+# ---------------------------------------------------------------------- #
+def _embed_mp3(path: Path, lyrics: Lyrics) -> None:
+    from mutagen.id3 import ID3, ID3NoHeaderError, TXXX, USLT
+    from mutagen.mp3 import MP3
+
+    try:
+        audio = MP3(path)
+    except Exception as exc:
+        raise EmbedError(f"cannot read mp3 {path}: {exc}") from exc
+    try:
+        tags = audio.tags
+    except ID3NoHeaderError:
+        tags = None
+    if tags is None:
+        audio.add_tags()
+        tags = audio.tags
+    assert tags is not None
+    # Remove previous musicdwn lyric frames, then write the fresh one.
+    while "USLT" in tags:
+        del tags["USLT"]
+    word_key = f"TXXX:{TAG_WORD}"
+    if word_key in tags:
+        del tags[word_key]
+    text = _render(lyrics)
+    if lyrics.type == LyricsType.WORD:
+        tags.add(TXXX(encoding=3, desc=TAG_WORD, text=text))
+    else:
+        desc = TAG_PLAIN if lyrics.type == LyricsType.PLAIN else TAG_SYNCED
+        tags.add(USLT(encoding=3, lang="eng", desc=desc, text=text))
+    audio.save()
+
+
+def _embed_ogg(path: Path, lyrics: Lyrics) -> None:
+    from mutagen.oggopus import OggOpus
+
+    try:
+        audio = OggOpus(path)
+    except Exception as exc:
+        raise EmbedError(f"cannot read opus file {path}: {exc}") from exc
+    tags = audio.tags
+    if tags is None:
+        raise EmbedError(f"opus file has no Vorbis comment block: {path}")
+    for name in (TAG_PLAIN, TAG_SYNCED, TAG_WORD):
+        if name in tags:
+            del tags[name]
+    tags[_tag_name(lyrics)] = [_render(lyrics)]
+    audio.save()
+
+
+def _embed_mp4(path: Path, lyrics: Lyrics) -> None:
+    from mutagen.mp4 import MP4, MP4FreeForm, MP4Tags
+
+    try:
+        audio = MP4(path)
+    except Exception as exc:
+        raise EmbedError(f"cannot read m4a {path}: {exc}") from exc
+    if audio.tags is None:
+        audio.tags = MP4Tags()
+    tags = audio.tags
+    name = _tag_name(lyrics)
+    # Drop previous musicdwn freeform atoms with the same name.
+    for key in list(tags.keys()):
+        if isinstance(key, str) and key.startswith(f"----:com.apple.iTunes:{name}"):
+            del tags[key]
+    key = f"----:com.apple.iTunes:{name}"
+    tags[key] = MP4FreeForm(_render(lyrics).encode("utf-8"))
+    audio.save()
+
+
+_WRITERS = {
+    "mp3": _embed_mp3,
+    "ogg": _embed_ogg,
+    "mp4": _embed_mp4,
+}
+
+
+def _writer_for(path: Path):
+    ext = path.suffix.lower()
+    if ext in _MP3_EXTS:
+        return _WRITERS["mp3"]
+    if ext in _OGG_EXTS:
+        return _WRITERS["ogg"]
+    if ext in _MP4_EXTS:
+        return _WRITERS["mp4"]
+    raise EmbedError(f"unsupported audio format for metadata embedding: {ext}")
+
+
+# ---------------------------------------------------------------------- #
+# Sidecar writer
+# ---------------------------------------------------------------------- #
+def _embed_sidecar(path: Path, lyrics: Lyrics) -> Path:
+    if lyrics.type == LyricsType.PLAIN:
+        out = path.with_suffix(".txt")
+        out.write_text(lyrics.to_plain(), encoding="utf-8")
+    else:
+        out = path.with_suffix(".lrc")
+        out.write_text(lyrics.to_lrc(), encoding="utf-8")
+    log.debug("sidecar lyrics written to %s", out)
+    return out
+
+
+# ---------------------------------------------------------------------- #
+# Public API
+# ---------------------------------------------------------------------- #
+def embed_lyrics(path: Path, lyrics: Lyrics, mode: str = "metadata") -> Optional[Path]:
+    """Embed ``lyrics`` into ``path``; returns the sidecar path in sidecar mode."""
+    if mode == "sidecar":
+        return _embed_sidecar(path, lyrics)
+    writer = _writer_for(path)
+    writer(path, lyrics)
+    verify(path)
+    return None
+
+
+def has_lyrics(path: Path) -> bool:
+    """Whether ``path`` (or its sidecar) already carries musicdwn lyrics.
+
+    Never raises — unreadable/broken files simply report ``False``.
+    """
+    try:
+        if path.suffix.lower() in _MP3_EXTS | _OGG_EXTS | _MP4_EXTS:
+            _read_back(path)
+            return True
+    except Exception:
+        pass
+    # Sidecar files count regardless of the current embed mode.
+    for suffix in (".lrc", ".txt"):
+        if path.with_suffix(suffix).exists():
+            return True
+    return False
+
+
+def verify(path: Path) -> str:
+    """Re-open the file and read the lyrics back; raises :class:`EmbedError`.
+
+    Also runs ``ffprobe`` (when available) to confirm the container is still
+    valid after tagging.
+    """
+    text = _read_back(path)
+    if not text.strip():
+        raise EmbedError(f"lyrics read-back empty for {path}")
+    _ffprobe_check(path)
+    return text
+
+
+def _read_back(path: Path) -> str:
+    ext = path.suffix.lower()
+    if ext in _MP3_EXTS:
+        from mutagen.id3 import ID3, TXXX, USLT
+        from mutagen.mp3 import MP3
+
+        audio = MP3(path)
+        tags = audio.tags
+        if tags is None:
+            raise EmbedError(f"no ID3 tags after save: {path}")
+        for key in tags.keys():
+            if key == "TXXX:LYRICS_WORD" and isinstance(tags[key], TXXX):
+                return str(tags[key].text)
+            if key == "USLT" and isinstance(tags[key], USLT):
+                return str(tags[key].text)
+        raise EmbedError(f"no lyrics frame found after save: {path}")
+    if ext in _OGG_EXTS:
+        from mutagen.oggopus import OggOpus
+
+        audio = OggOpus(path)
+        for name in (TAG_WORD, TAG_SYNCED, TAG_PLAIN):
+            if name in audio.tags:
+                value = audio.tags[name]
+                if isinstance(value, (list, tuple)):
+                    value = value[0]
+                return str(value)
+        raise EmbedError(f"no lyrics comment after save: {path}")
+    if ext in _MP4_EXTS:
+        from mutagen.mp4 import MP4
+
+        audio = MP4(path)
+        for name in (TAG_WORD, TAG_SYNCED, TAG_PLAIN):
+            key = f"----:com.apple.iTunes:{name}"
+            if key in audio.tags:
+                value = audio.tags[key]
+                if isinstance(value, (list, tuple)) and value:
+                    value = value[0]
+                return bytes(value).decode("utf-8", "replace")
+        raise EmbedError(f"no freeform lyric atom after save: {path}")
+    raise EmbedError(f"unsupported audio format for validation: {ext}")
+
+
+def _ffprobe_check(path: Path) -> None:
+    ffprobe = shutil.which("ffprobe")
+    if ffprobe is None:
+        log.debug("ffprobe not available; skipping container validation")
+        return
+    try:
+        proc = subprocess.run(
+            [ffprobe, "-v", "error", str(path)],
+            capture_output=True, text=True, timeout=30,
+        )
+    except subprocess.TimeoutExpired:
+        raise EmbedError(f"ffprobe timed out on {path}") from None
+    if proc.returncode != 0:
+        raise EmbedError(
+            f"ffprobe validation failed for {path}: {proc.stderr.strip()[:300]}")
