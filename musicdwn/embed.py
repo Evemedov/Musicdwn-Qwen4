@@ -34,8 +34,8 @@ from .providers.models import Lyrics, LyricsType
 log = logging.getLogger(__name__)
 
 TAG_PLAIN = "LYRICS"
-TAG_SYNCED = "SYNCEDLYRICS"
-TAG_WORD = "LYRICS_WORD"
+TAG_SYNCED = "LYRICS"
+TAG_WORD = "LYRICS"
 
 _OGG_EXTS = {".opus", ".ogg", ".oga"}
 _MP4_EXTS = {".m4a", ".mp4", ".aac", ".m4b"}
@@ -83,11 +83,14 @@ def _embed_mp3(path: Path, lyrics: Lyrics) -> None:
         tags = audio.tags
     assert tags is not None
     # Remove previous musicdwn lyric frames, then write the fresh one.
-    while "USLT" in tags:
-        del tags["USLT"]
-    word_key = f"TXXX:{TAG_WORD}"
-    if word_key in tags:
-        del tags[word_key]
+    # ID3 dicts are keyed by frame HashKey (``USLT:desc:lang``, ``APIC:``),
+    # so plain "USLT" lookups never match — scan the keys instead.
+    for key in list(tags.keys()):
+        if key.startswith("USLT:") and isinstance(tags[key], USLT):
+            if tags[key].desc in (TAG_PLAIN, TAG_SYNCED):
+                del tags[key]
+        elif key.startswith(f"TXXX:{TAG_WORD}") and isinstance(tags[key], TXXX):
+            del tags[key]
     text = _render(lyrics)
     if lyrics.type == LyricsType.WORD:
         tags.add(TXXX(encoding=3, desc=TAG_WORD, text=text))
@@ -221,10 +224,11 @@ def _read_back(path: Path) -> str:
         if tags is None:
             raise EmbedError(f"no ID3 tags after save: {path}")
         for key in tags.keys():
-            if key == "TXXX:LYRICS_WORD" and isinstance(tags[key], TXXX):
-                return str(tags[key].text)
-            if key == "USLT" and isinstance(tags[key], USLT):
-                return str(tags[key].text)
+            frame = tags[key]
+            if isinstance(frame, TXXX) and frame.desc == TAG_WORD:
+                return str(frame.text)
+            if isinstance(frame, USLT) and frame.desc in (TAG_PLAIN, TAG_SYNCED):
+                return str(frame.text)
         raise EmbedError(f"no lyrics frame found after save: {path}")
     if ext in _OGG_EXTS:
         from mutagen.oggopus import OggOpus

@@ -20,6 +20,7 @@ from . import __version__
 from .config import Config, ConfigError, build_config, provider_settings
 from .downloader import TrackDownload, download
 from .embed import EmbedError, embed_lyrics, has_lyrics
+from .metadata import ensure_metadata
 from .normalize import normalize_track
 from .providers import build_providers, find_lyrics
 
@@ -141,6 +142,11 @@ def download_command(
                 continue
             if track.status == "skipped":
                 n_skipped += 1
+                # Backfill tags on files downloaded before metadata writing
+                # existed (or by other tools); tagged files are left alone.
+                if track.filepath:
+                    ensure_metadata(track.filepath, track.info or {},
+                                    overwrite=False)
                 if track.filepath and has_lyrics(track.filepath):
                     lyric_note = "lyrics present"
                 else:
@@ -153,6 +159,8 @@ def download_command(
 
             n_downloaded += 1
             assert track.info is not None and track.filepath is not None
+            # Descriptive tags + cover art: independent of the lyrics mode.
+            ensure_metadata(track.filepath, track.info, overwrite=True)
             meta = {
                 "title": str(track.info.get("title") or ""),
                 "artist": str(track.info.get("artist") or ""),
