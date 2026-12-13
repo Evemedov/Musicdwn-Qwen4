@@ -1,67 +1,67 @@
 # musicdwn
 
 Download music from **YouTube Music** via [yt-dlp](https://github.com/yt-dlp/yt-dlp)
-and embed **synchronized lyrics** fetched from multiple lyrics providers
-(lrc.red, lrclib, NetEase, Kugou, Subsonic, Jellyfin, Plex, Spotify, YouTube Music).
+and embed **synchronized lyrics** fetched from multiple lyrics providers.
 
 - Single tracks, albums and playlists
 - opus / m4a / mp3 output (ffmpeg conversion where needed)
 - Strict lyrics-type priority: **word-synced → line-synced (LRC) → plain**
-- Embedding into audio tags (mutagen) or sidecar `.lrc`/`.txt` files
+- Embedding into audio tags or sidecar `.lrc`/`.txt` files
+- Full metadata: title/artist/album/date + embedded cover art + source link
 - Idempotent downloads (yt-dlp download archive, `--force` to re-download)
-- Output paths/filenames via yt-dlp output templates (`%(artist)s/%(title)s.%(ext)s`)
-- Fully console-based; exit codes distinguish success / partial success / error
+- Exit codes: 0 = success, 1 = partial (some tracks without lyrics), 2 = error
 
 ## Requirements
 
 - Python 3.11+
 - `ffmpeg` (for m4a/mp3 conversion and opus remuxing)
 - Optional: `deno` or `node` (recommended for current YouTube signature
-  solving — musicdwn auto-detects them), `cookies.txt` for restricted YouTube
+  solving — auto-detected), `cookies.txt` for restricted YouTube content
 - Optional: `ytmusicapi` (`pip install ytmusicapi`) to enable the `ytmusic` provider
 
 ## Installation
 
 ```bash
-python3 -m venv .venv
+python -m venv .venv
 .venv/bin/pip install -r requirements.txt
 ```
 
 ## Usage
 
 ```bash
-# Single track (default: opus, metadata embedding, musics/ output)
-.venv/bin/python musicdwn.py download "https://music.youtube.com/watch?v=lYBUbBu4W08"
-
-# mp3 output into a custom directory, sidecar lyrics, cookies, force re-download
-.venv/bin/python musicdwn.py download <url> \
-    --format mp3 --output ~/Music --embed-mode sidecar \
-    --cookies cookies.txt --force
-
-# Custom output template (yt-dlp syntax; artist subfolder)
-.venv/bin/python musicdwn.py download <url> -T "%(artist)s/%(title)s.%(ext)s"
-
-# Provider order override + verbose logging
-.venv/bin/python musicdwn.py download <url> \
-    --provider lrcred --provider lrclib --log-level INFO
+.venv/bin/python musicdwn.py download <URL> [options]
 ```
 
-### CLI options
+`URL` is any YouTube / YouTube Music page (single track, album, playlist).
 
-| Flag | Meaning |
+```bash
+# Single track (opus by default)
+.venv/bin/python musicdwn.py download "https://music.youtube.com/watch?v=lYBUbBu4W08"
+
+# Album, m4a output into ~/Music
+.venv/bin/python musicdwn.py download "https://music.youtube.com/playlist?list=PLAYLIST_ID" \
+    --format m4a -o ~/Music
+
+# Restrict / re-order providers, skip lyrics
+.venv/bin/python musicdwn.py download <URL> --provider lrclib --provider netease
+.venv/bin/python musicdwn.py download <URL> --no-lyrics
+```
+
+### Options
+
+| Option | Description |
 | --- | --- |
-| `download <url>` | track/album/playlist URL |
-| `-c, --config FILE` | TOML config file |
-| `-o, --output DIR` | output directory (yt-dlp `paths.home`) |
-| `-T, --outtmpl TMPL` | yt-dlp output template (`-o` syntax) |
-| `-f, --format {opus,m4a,mp3}` | audio format |
-| `--cookies FILE` | Netscape cookies.txt |
-| `--embed-mode {metadata,sidecar}` | tag lyrics vs. `.lrc`/`.txt` sidecar |
-| `--provider NAME` | override provider order (repeatable) |
-| `--duration-tolerance S` | duration mismatch tolerance (default 10 s) |
-| `--force` | re-download despite the download archive |
-| `--no-lyrics` | download only |
-| `--log-level LEVEL` | DEBUG/INFO/WARNING/ERROR (default WARNING) |
+| `-o, --output DIR` | Output directory (default `musics/`) |
+| `-T, --outtmpl TEMPLATE` | yt-dlp output template (default `%(artist)s/%(title)s.%(ext)s`) |
+| `-f, --format {opus,m4a,mp3}` | Output format (default `opus`) |
+| `--embed-mode {metadata,sidecar}` | Tags inside the file, or `.lrc`/`.txt` sidecars (default `metadata`) |
+| `--cookies FILE` | Netscape cookies.txt for restricted content |
+| `--provider NAME` | Provider order override (repeatable, in order) |
+| `--duration-tolerance SECONDS` | Max duration deviation for a lyrics match (default `10`) |
+| `--no-lyrics` | Skip the lyrics search |
+| `--force` | Re-download even if the URL is in the archive |
+| `--config FILE` | TOML config file (see `musicdwn.example.toml`) |
+| `--log-level LEVEL` | `DEBUG`, `INFO`, `WARNING` or `ERROR` (default `WARNING`) |
 
 ### Exit codes
 
@@ -73,62 +73,73 @@ python3 -m venv .venv
 
 ## Configuration
 
-Copy `musicdwn.example.toml` to `musicdwn.toml`. Precedence:
-**CLI flags > environment variables > config file > defaults.**
+Everything is optional — defaults work out of the box. Precedence:
+CLI flags → environment variables → config file → defaults. Config file via
+`--config` (see `musicdwn.example.toml`); relative paths resolve against the
+config file's directory:
 
-Environment variables: `MUSICDWN_OUTPUT_DIR`, `MUSICDWN_OUTTMPL`,
-`MUSICDWN_FORMAT`, `MUSICDWN_COOKIES`, `MUSICDWN_EMBED_MODE`,
-`MUSICDWN_PROVIDERS` (comma-separated), `MUSICDWN_LOG_LEVEL`,
-`MUSICDWN_DURATION_TOLERANCE`, plus provider credentials
-`SUBSONIC_URL/USERNAME/PASSWORD`, `JELLYFIN_URL/TOKEN`, `PLEX_URL/TOKEN`.
-No secrets are hardcoded anywhere.
+```toml
+[general]
+output_dir = "musics"
+outtmpl = "%(artist)s/%(title)s.%(ext)s"
+format = "opus"
+embed_mode = "metadata"
+duration_tolerance = 10
+
+[providers]
+# Default order (shown here; customize to re-rank providers):
+order = ["subsonic", "jellyfin", "plex", "spotify", "ytmusic",
+         "lrcred", "lrclib", "kugou", "netease"]
+
+[subsonic]
+url = "https://audio.example.org"
+username = "user"
+password = "secret"
+```
+
+The same settings work as environment variables: `MUSICDWN_OUTPUT_DIR`,
+`MUSICDWN_OUTTMPL`, `MUSICDWN_FORMAT`, `MUSICDWN_COOKIES`,
+`MUSICDWN_EMBED_MODE`, `MUSICDWN_PROVIDERS`, `MUSICDWN_DURATION_TOLERANCE`,
+`MUSICDWN_LOG_LEVEL`; server credentials as `SUBSONIC_URL` / `SUBSONIC_USERNAME` /
+`SUBSONIC_PASSWORD`, `JELLYFIN_URL` / `JELLYFIN_TOKEN`, `PLEX_URL` / `PLEX_TOKEN`.
 
 ## Providers
 
-Each provider is an isolated module with a shared interface
-(`search(...) -> list[TrackMatch]`, `fetch_lyrics(match) -> Lyrics | None`),
-mandatory timeouts, retries with exponential backoff and rate limiting.
-Broken/unavailable providers are logged and skipped — they never crash the run.
+All providers are tried for word-synced lyrics first, then
+line-synced, then plain — the first provider yielding that type wins.
+Matches whose duration differs from the audio by more than
+`--duration-tolerance` seconds are skipped (official vs. live version).
 
-| Provider | Type | Notes |
+| Provider | Needs | Notes |
 | --- | --- | --- |
-| `subsonic` | plain | `getLyrics` API, Basic Auth / u+p params |
-| `jellyfin` | plain/LRC | REST API, `X-Emby-Token` |
-| `plex` | experimental | REST API, `X-Plex-Token`; no official lyrics endpoint — degrades gracefully |
-| `spotify` | experimental | open.spotify.com scraping; expected to break, isolated module |
-| `ytmusic` | plain/LRC | via optional `ytmusicapi` |
-| `lrcred` | **word-synced**/LRC | https://lrc.red/api TTML; custom contact User-Agent |
-| `lrclib` | LRC/plain | v2 API: search then fetch |
-| `kugou` | LRC | metadata-based search; endpoints rotate often |
-| `netease` | **word-synced**/LRC | `tlayered` karaoke data; search API may be blocked |
+| lrc.red | — | public; best word-synced coverage |
+| lrclib | — | public |
+| kugou | — | public; Chinese catalogue, occasionally unreachable |
+| netease | — | public; some tracks region-blocked |
+| ytmusic | `pip install ytmusicapi` | YouTube Music's own lyrics |
+| subsonic | url + username + password | your Subsonic/FedoraGumbo server |
+| jellyfin | url + token | your Jellyfin server |
+| plex | url + token | experimental; expects a music library |
+| spotify | — | experimental scraping; expected to break at times |
 
-### Search semantics
+Word-synced lyrics are embedded as **enhanced LRC** (one timestamp per word);
+after writing, the tag is read back and verified — a failed verification
+exits non-zero.
 
-For each track, providers are queried with **cleaned** title/artist
-(decorations like `(OFFICIAL VIDEO)` stripped, `feat.` artists moved to the
-artist field, `Artist - Title` splits handled, `VEVO` suffixes removed —
-raw values are kept for filenames and logging).
+## Metadata
 
-Types are sought strictly: **word-synced** across all providers first, then
-**line-synced**, then **plain**. The first provider yielding the sought type
-wins; types are never mixed across providers. Candidates are disambiguated by
-duration within a configurable tolerance (default 10 s).
-
-## Embedding
-
-- **metadata** (default): opus → Vorbis comments (`LYRICS` / `SYNCEDLYRICS` /
-  custom `LYRICS_WORD`), mp3 → ID3 `USLT` / `TXXX`, m4a → `----:com.apple.iTunes:*`
-  freeform atoms via mutagen. Word-synced lyrics are stored as *enhanced LRC*
-  (valid LRC with nested `<mm:ss.xx>` word timestamps). Every write is
-  validated by reading the tags back and running ffprobe.
-- **sidecar**: `.lrc` (synced/word) or `.txt` (plain) next to the audio file,
-  tags untouched.
+Every downloaded file gets title/artist/album/date tags, embedded cover art,
+and a `link` tag with the source YouTube Music page. Re-running `download`
+on a known URL backfills a missing link without touching other tags.
 
 ## Tests
 
 ```bash
-.venv/bin/python -m pytest tests/ -v
+.venv/bin/python -m pytest tests/ -q
 ```
 
-Covers title/artist normalization, lyrics format parsing (LRC, TTML,
-netease tlayered, enhanced-LRC rendering) and the provider priority logic.
+The end-to-end tag read-back test is network-gated; opt in with `MUSICDWN_E2E=1`.
+
+---
+
+*This script was written with the assistance of an AI coding agent.*
