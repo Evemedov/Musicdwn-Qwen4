@@ -1,4 +1,5 @@
-"""Track metadata writing: title/artist/album/date/track number + cover art.
+"""Track metadata writing: title/artist/album/date/track number + cover art
++ source link.
 
 yt-dlp downloads the audio but writes no descriptive tag fields — ffmpeg
 only stamps ``encoder``/``language`` — so files would otherwise arrive bare.
@@ -13,6 +14,8 @@ album             ``ALBUM``                   ``TALB``            ``©alb``
 date              ``DATE``                    ``TDRC``            ``©day`` (year)
 track number      ``TRACKNUMBER``             ``TRK``             ``trkn``
 cover art         ``metadata_block_picture``  ``APIC``            ``covr``
+source link       ``LINK``                    ``WXXX`` (desc      ``----:com.apple.iTunes:LINK``
+                                      "LINK")
 ================  ==========================  ==================  ======================
 
 Cover art is embedded as JPEG or PNG; sources that are neither (YouTube
@@ -21,8 +24,9 @@ is skipped with a warning — the text tags are always written.
 
 Basic tags are written for **every** downloaded file regardless of
 ``--embed-mode`` (lyrics embedding stays mode-dependent).  Files skipped as
-already-downloaded are *backfilled* only when they lack a title tag, so
-re-runs enrich older files without touching tagged ones.
+already-downloaded are *backfilled* only when they lack a title tag; tagged
+files still get a missing ``LINK`` tag appended, so re-runs enrich older
+files without rewriting their other tags.
 
 Every write is verified by re-opening the file (mutagen) plus an ffprobe
 container check.
@@ -53,6 +57,11 @@ _PNG_MAGIC = b"\x89PNG"
 
 _THUMB_TIMEOUT = 20.0
 
+# Source-link tag names per container (the user-visible name is "link").
+_LINK_VORBIS = "LINK"
+_LINK_DESC = "LINK"                        # mp3 WXXX frame description
+_LINK_MP4_KEY = "----:com.apple.iTunes:LINK"
+
 
 @dataclass
 class TrackMeta:
@@ -64,6 +73,7 @@ class TrackMeta:
     date: Optional[str] = None  # ISO ``yyyy-mm-dd`` when known
     track_number: Optional[int] = None
     track_total: Optional[int] = None
+    link: Optional[str] = None   # source URL of the track
 
 
 # ---------------------------------------------------------------------- #
@@ -112,8 +122,11 @@ def meta_from_info(info: dict[str, Any]) -> TrackMeta:
     if isinstance(playlist_count, int):
         track_total = playlist_count
 
+    link = str(info.get("webpage_url") or "") or None
+
     return TrackMeta(title=title, artist=artist, album=album, date=date,
-                     track_number=track_number, track_total=track_total)
+                     track_number=track_number, track_total=track_total,
+                     link=link)
 
 
 def thumbnail_url(info: dict[str, Any]) -> Optional[str]:
@@ -262,7 +275,7 @@ def _sniff_mime(data: bytes) -> str:
 # ---------------------------------------------------------------------- #
 def _write_mp3(path: Path, meta: TrackMeta, cover: Optional[bytes]) -> None:
     from mutagen.id3 import (APIC, ID3NoHeaderError, TALB, TDRC, TIT2,
-                             TPE1, TRK)
+                             TPE1, TRK, WXXX)
     from mutagen.mp3 import MP3
 
     try:
@@ -282,6 +295,9 @@ def _write_mp3(path: Path, meta: TrackMeta, cover: Optional[bytes]) -> None:
     for frame in ("TIT2", "TPE1", "TALB", "TDRC", "TYER", "TRK", "TRCK",
                   "TPOS", "APIC"):
         tags.delall(frame)
+    for key in list(tags.keys()):
+        if key.startswith(f"WXXX:{_LINK_DESC}"):
+            del tags[key]
     if meta.title:
         tags.add(TIT2(encoding=3, text=meta.title))
     if meta.artist:
@@ -294,6 +310,8 @@ def _write_mp3(path: Path, meta: TrackMeta, cover: Optional[bytes]) -> None:
         text = (f"{meta.track_number}/{meta.track_total}"
                 if meta.track_total else str(meta.track_number))
         tags.add(TRK(encoding=0, text=text))
+    if meta.link:
+        tags.add(WXXX(encoding=3, desc=_LINK_DESC, url=meta.link))
     if cover:
         tags.add(APIC(encoding=3, mime=_sniff_mime(cover), type=3,
                       desc="", data=cover))
@@ -312,7 +330,7 @@ def _write_ogg(path: Path, meta: TrackMeta, cover: Optional[bytes]) -> None:
         audio.add_tags()
     tags = audio.tags
     for key in ("TITLE", "ARTIST", "ALBUM", "DATE", "TRACKNUMBER",
-                "metadata_block_picture"):
+                "metadata_block_picture", _LINK_VORBIS):
         if key in tags:
             del tags[key]
     if meta.title:
@@ -325,6 +343,8 @@ def _write_ogg(path: Path, meta: TrackMeta, cover: Optional[bytes]) -> None:
         tags["DATE"] = [meta.date]
     if meta.track_number:
         tags["TRACKNUMBER"] = [str(meta.track_number)]
+    if meta.link:
+        tags[_LINK_VORBIS] = [meta.link]
     if cover:
         width, height = image_size(cover)
         pic = Picture()
@@ -355,6 +375,9 @@ def _write_mp4(path: Path, meta: TrackMeta, cover: Optional[bytes]) -> None:
                 "trkn", "covr"):
         if key in tags:
             del tags[key]
+    for key in list(tags.keys()):
+        if key.startswith(_LINK_MP4_KEY):
+            del tags[key]
     if meta.title:
         tags["\xa9nam"] = [meta.title]
     if meta.artist:
@@ -366,6 +389,9 @@ def _write_mp4(path: Path, meta: TrackMeta, cover: Optional[bytes]) -> None:
         tags["\xa9day"] = [meta.date[:4]]  # iTunes convention: year only
     if meta.track_number:
         tags["trkn"] = [(meta.track_number, meta.track_total or 0)]
+    if meta.link:
+        from mutagen.mp4 import MP4FreeForm
+        tags[_LINK_MP4_KEY] = [MP4FreeForm(meta.link.encode("utf-8"))]
     if cover:
         # mutagen does not sniff the payload — pick the atom type by magic.
         from mutagen.mp4 import MP4Cover
@@ -412,6 +438,9 @@ def _verify_written(path: Path, meta: TrackMeta,
                 raise EmbedError(f"TIT2 missing after save: {path}")
             if cover and not (tags and tags.getall("APIC")):
                 raise EmbedError(f"APIC missing after save: {path}")
+            if meta.link and not (tags
+                                  and tags.getall(f"WXXX:{_LINK_DESC}")):
+                raise EmbedError(f"WXXX link missing after save: {path}")
         elif ext in _OGG_EXTS:
             from mutagen.oggopus import OggOpus
             tags = OggOpus(path).tags
@@ -420,6 +449,8 @@ def _verify_written(path: Path, meta: TrackMeta,
             if cover and not (tags and "metadata_block_picture" in tags):
                 raise EmbedError(
                     f"metadata_block_picture missing after save: {path}")
+            if meta.link and not (tags and _LINK_VORBIS in tags):
+                raise EmbedError(f"LINK missing after save: {path}")
         elif ext in _MP4_EXTS:
             from mutagen.mp4 import MP4
             tags = MP4(path).tags
@@ -427,6 +458,8 @@ def _verify_written(path: Path, meta: TrackMeta,
                 raise EmbedError(f"©nam missing after save: {path}")
             if cover and not (tags and "covr" in tags):
                 raise EmbedError(f"covr missing after save: {path}")
+            if meta.link and not (tags and _LINK_MP4_KEY in tags):
+                raise EmbedError(f"link atom missing after save: {path}")
         else:
             raise EmbedError(f"unsupported audio format: {ext}")
     except EmbedError:
@@ -456,12 +489,70 @@ def has_basic_metadata(path: Path) -> bool:
     return False
 
 
+def has_link(path: Path) -> bool:
+    """Whether ``path`` already carries the source-link tag.  Never raises."""
+    try:
+        ext = path.suffix.lower()
+        if ext in _MP3_EXTS:
+            from mutagen.mp3 import MP3
+            tags = MP3(path).tags
+            return bool(tags and tags.getall(f"WXXX:{_LINK_DESC}"))
+        if ext in _OGG_EXTS:
+            from mutagen.oggopus import OggOpus
+            tags = OggOpus(path).tags
+            return bool(tags and _LINK_VORBIS in tags)
+        if ext in _MP4_EXTS:
+            from mutagen.mp4 import MP4
+            tags = MP4(path).tags
+            return bool(tags and _LINK_MP4_KEY in tags)
+    except Exception:
+        pass
+    return False
+
+
+def _write_link_only(path: Path, link: str) -> None:
+    """Append just the source-link tag; every other tag stays untouched."""
+    ext = path.suffix.lower()
+    if ext in _OGG_EXTS:
+        from mutagen.oggopus import OggOpus
+        audio = OggOpus(str(path))
+        if audio.tags is None:
+            audio.add_tags()
+        audio.tags[_LINK_VORBIS] = [link]
+        audio.save()
+    elif ext in _MP3_EXTS:
+        from mutagen.id3 import ID3NoHeaderError, WXXX
+        from mutagen.mp3 import MP3
+        audio = MP3(str(path))
+        try:
+            tags = audio.tags
+        except ID3NoHeaderError:
+            tags = None
+        if tags is None:
+            audio.add_tags()
+            tags = audio.tags
+        tags.add(WXXX(encoding=3, desc=_LINK_DESC, url=link))
+        audio.save()
+    elif ext in _MP4_EXTS:
+        from mutagen.mp4 import MP4, MP4FreeForm, MP4Tags
+        audio = MP4(str(path))
+        if audio.tags is None:
+            audio.tags = MP4Tags()
+        audio.tags[_LINK_MP4_KEY] = [MP4FreeForm(link.encode("utf-8"))]
+        audio.save()
+    else:
+        raise EmbedError(f"unsupported audio format for link: {ext}")
+    if not has_link(path):
+        raise EmbedError(f"link missing after save: {path}")
+
+
 def ensure_metadata(path: Path, info: dict[str, Any], *,
                     overwrite: bool = False) -> bool:
-    """Write standard tags + cover art into ``path``; returns whether it wrote.
+    """Write standard tags + cover art + source link into ``path``.
 
     ``overwrite=True`` always rewrites (fresh downloads); ``False`` only
-    fills files that lack a title tag (backfill for skipped/older files).
+    fills files that lack a title tag (backfill for skipped/older files) —
+    already-tagged files still get a missing link tag appended.
     Never raises — failures are logged and reported as ``False``.
     """
     try:
@@ -470,6 +561,11 @@ def ensure_metadata(path: Path, info: dict[str, Any], *,
             log.debug("no metadata available for %s", path)
             return False
         if not overwrite and has_basic_metadata(path):
+            # Already tagged: append the source link when it is missing.
+            if meta.link and not has_link(path):
+                _write_link_only(path, meta.link)
+                log.debug("source link added to %s", path)
+                return True
             return False
         cover: Optional[bytes] = None
         url = thumbnail_url(info)

@@ -374,8 +374,9 @@ def test_metadata_and_lyrics_opus(tmp_path, opus_file):
     tags = OggOpus(str(dest)).tags
     assert str(tags["TITLE"][0]) == "Some Song"        # metadata survived
     assert "metadata_block_picture" in tags
-    assert "SYNCEDLYRICS" in tags                      # lyrics added
-    assert "[00:01.00]first line" in str(tags["SYNCEDLYRICS"][0])
+    # (all lyric types share the single "LYRICS" tag now)
+    assert "LYRICS" in tags                            # lyrics added
+    assert "[00:01.00]first line" in str(tags["LYRICS"][0])
 
 
 @requires_ffmpeg
@@ -422,6 +423,6 @@ def test_metadata_and_lyrics_m4a(tmp_path, m4a_file):
     tags = MP4(str(dest)).tags
     assert str(tags["\xa9nam"][0]) == "Some Song"
     assert "covr" in tags
-    key = "----:com.apple.iTunes:SYNCEDLYRICS"
+    key = "----:com.apple.iTunes:LYRICS"
     assert key in tags
     assert bytes(tags[key][0]).decode() == "[00:01.00]first line\n[00:02.50]second line"

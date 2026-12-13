@@ -37,6 +37,12 @@ TAG_PLAIN = "LYRICS"
 TAG_SYNCED = "LYRICS"
 TAG_WORD = "LYRICS"
 
+# Legacy tag names from before everything was unified into "LYRICS".  They
+# are still recognised on read-back (so files written by older versions keep
+# reporting their lyrics) and removed when a file is re-embedded.
+_LEGACY_TAG_WORD = "LYRICS_WORD"
+_LEGACY_TAG_SYNCED = "SYNCEDLYRICS"
+
 _OGG_EXTS = {".opus", ".ogg", ".oga"}
 _MP4_EXTS = {".m4a", ".mp4", ".aac", ".m4b"}
 _MP3_EXTS = {".mp3"}
@@ -87,9 +93,10 @@ def _embed_mp3(path: Path, lyrics: Lyrics) -> None:
     # so plain "USLT" lookups never match — scan the keys instead.
     for key in list(tags.keys()):
         if key.startswith("USLT:") and isinstance(tags[key], USLT):
-            if tags[key].desc in (TAG_PLAIN, TAG_SYNCED):
+            if tags[key].desc in (TAG_PLAIN, TAG_SYNCED, _LEGACY_TAG_SYNCED):
                 del tags[key]
-        elif key.startswith(f"TXXX:{TAG_WORD}") and isinstance(tags[key], TXXX):
+        elif isinstance(tags[key], TXXX) and tags[key].desc in (
+                TAG_WORD, _LEGACY_TAG_WORD):
             del tags[key]
     text = _render(lyrics)
     if lyrics.type == LyricsType.WORD:
@@ -110,7 +117,8 @@ def _embed_ogg(path: Path, lyrics: Lyrics) -> None:
     tags = audio.tags
     if tags is None:
         raise EmbedError(f"opus file has no Vorbis comment block: {path}")
-    for name in (TAG_PLAIN, TAG_SYNCED, TAG_WORD):
+    for name in (TAG_PLAIN, TAG_WORD, _LEGACY_TAG_WORD, TAG_SYNCED,
+                 _LEGACY_TAG_SYNCED):
         if name in tags:
             del tags[name]
     tags[_tag_name(lyrics)] = [_render(lyrics)]
@@ -128,9 +136,14 @@ def _embed_mp4(path: Path, lyrics: Lyrics) -> None:
         audio.tags = MP4Tags()
     tags = audio.tags
     name = _tag_name(lyrics)
-    # Drop previous musicdwn freeform atoms with the same name.
+    # Drop previous musicdwn freeform atoms — current and legacy names.
     for key in list(tags.keys()):
-        if isinstance(key, str) and key.startswith(f"----:com.apple.iTunes:{name}"):
+        if not isinstance(key, str):
+            continue
+        prefix = "----:com.apple.iTunes:"
+        if key.startswith(prefix + name) or \
+                key.startswith(prefix + _LEGACY_TAG_WORD) or \
+                key.startswith(prefix + _LEGACY_TAG_SYNCED):
             del tags[key]
     key = f"----:com.apple.iTunes:{name}"
     tags[key] = MP4FreeForm(_render(lyrics).encode("utf-8"))
@@ -225,16 +238,20 @@ def _read_back(path: Path) -> str:
             raise EmbedError(f"no ID3 tags after save: {path}")
         for key in tags.keys():
             frame = tags[key]
-            if isinstance(frame, TXXX) and frame.desc == TAG_WORD:
+            if isinstance(frame, TXXX) and frame.desc in (TAG_WORD,
+                                                          _LEGACY_TAG_WORD):
                 return str(frame.text)
-            if isinstance(frame, USLT) and frame.desc in (TAG_PLAIN, TAG_SYNCED):
+            if isinstance(frame, USLT) and frame.desc in (
+                    TAG_PLAIN, TAG_SYNCED, _LEGACY_TAG_SYNCED):
                 return str(frame.text)
         raise EmbedError(f"no lyrics frame found after save: {path}")
     if ext in _OGG_EXTS:
         from mutagen.oggopus import OggOpus
 
         audio = OggOpus(path)
-        for name in (TAG_WORD, TAG_SYNCED, TAG_PLAIN):
+        # Preference: unified tag, then legacy word, then legacy synced.
+        for name in (TAG_WORD, _LEGACY_TAG_WORD, TAG_SYNCED,
+                     _LEGACY_TAG_SYNCED, TAG_PLAIN):
             if name in audio.tags:
                 value = audio.tags[name]
                 if isinstance(value, (list, tuple)):
@@ -245,7 +262,8 @@ def _read_back(path: Path) -> str:
         from mutagen.mp4 import MP4
 
         audio = MP4(path)
-        for name in (TAG_WORD, TAG_SYNCED, TAG_PLAIN):
+        for name in (TAG_WORD, _LEGACY_TAG_WORD, TAG_SYNCED,
+                     _LEGACY_TAG_SYNCED, TAG_PLAIN):
             key = f"----:com.apple.iTunes:{name}"
             if key in audio.tags:
                 value = audio.tags[key]

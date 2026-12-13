@@ -153,13 +153,17 @@ and skipped — it never crashes the run**. Unconfigured server providers
 
 **What it does** — two modes (`--embed-mode` / config, default `metadata`):
 
-- **metadata**: lyrics go inside the file.
-  - plain → `LYRICS` Vorbis comment / USLT-style tag;
-  - line-synced → `SYNCEDLYRICS`;
-  - word-synced → custom tag `LYRICS_WORD` holding **enhanced LRC**
-    (`[mm:ss.xx]<mm:ss.xx>word …` per line).
-  - m4a files use freeform atoms (`----:com.apple.iTunes:NAME`,
-    `MP4FreeForm`, UTF8) — **without corrupting the file**.
+- **metadata**: lyrics go inside the file. All lyric types share the single
+  tag name `LYRICS` (the *content* distinguishes them — enhanced LRC with
+  word timestamps for word-synced, timestamped LRC for line-synced, raw
+  text for plain):
+  - opus → `LYRICS` Vorbis comment;
+  - mp3 → `USLT` (plain/synced) or `TXXX` (word-synced);
+  - m4a → freeform atom `----:com.apple.iTunes:LYRICS`
+    (`MP4FreeForm`, UTF8) — **without corrupting the file**.
+  - Legacy tag names (`SYNCEDLYRICS`, `LYRICS_WORD`) written by older
+    versions are still recognised on read-back and removed when a file is
+    re-embedded.
 - **sidecar**: writes `.lrc` (synced/word) or `.txt` (plain) next to the
   audio file; the audio file itself stays untouched.
 
@@ -194,19 +198,22 @@ every download result:
   | date      | `DATE` (ISO)           | `TDRC`        | `©day` (year)  |
   | track no. | `TRACKNUMBER`          | `TRK`/`TRCK`  | `trkn`         |
   | cover     | `metadata_block_picture` ( FLAC picture, type 3 ) | `APIC` | `covr` |
+  | link      | `LINK`                 | `WXXX` (desc `LINK`) | `----:com.apple.iTunes:LINK` |
 
 - **Value sourcing** from the yt-dlp info dict: `artist` falls back to
   uploader/channel when no artist metadata exists; the YTM string `track`
   field is ignored unless it parses as an int; `upload_date` (`YYYYMMDD`)
   becomes an ISO date; track number/total come from
-  `playlist_index`/`playlist_count`.
+  `playlist_index`/`playlist_count`; the `link` tag holds the source URL
+  (`webpage_url`).
 - **Cover art**: fetched over httpx, preferring the highest-quality
   JPEG/PNG thumbnail; YouTube's default WebP is converted to JPEG with
   ffmpeg. No ffmpeg (or no thumbnail) → text tags are still written, cover
   skipped with a warning.
 - **Backfill**: on re-runs, skipped (already-downloaded) files are tagged
-  **only when they lack a title tag**; tagged files are never modified.
-  Fresh downloads always rewrite tags.
+  **only when they lack a title tag**; tagged files keep their other tags
+  but still get a missing `link` tag appended, so older files are enriched
+  without being rewritten. Fresh downloads always rewrite tags.
 - Write is **read-back verified** (mutagen re-open + ffprobe container
   check). Failures are logged as warnings and never change exit codes —
   lyrics remain the exit-code contract.
@@ -299,7 +306,7 @@ All three must pass against the live services.
 empty → exercises the `Artist - Title` split and decoration stripping).
 
 - **Pass:** downloads to `musics/NA/…opus`, lyrics found (lrclib, synced
-  LRC), embedded as `SYNCEDLYRICS`, readback verified, **exit 0**.
+  LRC), embedded as `LYRICS`, readback verified, **exit 0**.
 - **Re-run:** every entry reported `skipped (already downloaded, lyrics
   present)`, **exit 0**, no new download.
 
@@ -308,7 +315,7 @@ empty → exercises the `Artist - Title` split and decoration stripping).
 "Pretty and Depressed" by PiNKII (~153 s).
 
 - **Pass:** lyrics **must** come back **word-synced from lrc.red**
-  (TTML), embedded as enhanced LRC in `LYRICS_WORD`, readback shows
+  (TTML), embedded as enhanced LRC in `LYRICS`, readback shows
   word-level timestamps, **exit 0**.
 
 ### #3 — playlist: `https://music.youtube.com/playlist?list=PLQTXtp-8VDPc`
@@ -381,6 +388,11 @@ empty → exercises the `Artist - Title` split and decoration stripping).
 16. **Artist falls back to uploader/channel** when the source provides no
     artist metadata (common for YTM playlists redirected to regular YouTube,
     see limitation 2).
+17. **Legacy lyric tags are recognised, not migrated in place.** Files written
+    by older versions carry `SYNCEDLYRICS`/`LYRICS_WORD` tags; these still
+    count as "lyrics present" on re-runs, but are only renamed when the file
+    is actually re-embedded (`--force`). The `link` tag is best-effort: files
+    downloaded before it existed get it appended on the next re-run.
 
 ---
 

@@ -101,17 +101,30 @@ def _parse_ttml_p(elem: ElementTree.Element) -> Optional[LyricsLine]:
         return None
     end = parse_ttml_time(elem.get("end"))
     words: list[LyricsWord] = []
+    prev: Optional[ElementTree.Element] = None
     for span in elem.iter(f"{{{_TTML_NS}}}span"):
         text = "".join(span.itertext()).strip()
         if not text:
             continue
         w_start = parse_ttml_time(span.get("begin"))
         w_end = parse_ttml_time(span.get("end"))
+        # lrc.red sometimes splits one word into adjacent <span> fragments
+        # with no whitespace between them (e.g. "chem" + "i" + "cals" for
+        # "chemicals"); only a whitespace text node between spans marks a
+        # real word boundary.  Merge fragments back into a single word,
+        # keeping the first fragment's start and the last fragment's end.
+        if prev is not None and words and not (prev.tail or ""):
+            words[-1].text += text
+            if w_end is not None:
+                words[-1].end = w_end
+            prev = span
+            continue
         words.append(LyricsWord(
             start=w_start if w_start is not None else start,
             end=w_end,
             text=text,
         ))
+        prev = span
     if words:
         line_text = " ".join(w.text for w in words)
         return LyricsLine(start=start, end=end, text=line_text, words=words)
