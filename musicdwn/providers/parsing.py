@@ -14,7 +14,7 @@ import re
 from typing import Optional
 from xml.etree import ElementTree
 
-from .models import Lyrics, LyricsLine, LyricsType, LyricsWord
+from .models import Lyrics, LyricsLine, LyricsType, LyricsWord, join_words
 
 log = logging.getLogger(__name__)
 
@@ -111,23 +111,20 @@ def _parse_ttml_p(elem: ElementTree.Element) -> Optional[LyricsLine]:
         # lrc.red sometimes splits one word into adjacent <span> fragments
         # with no whitespace between them (e.g. "chem" + "i" + "cals" for
         # "chemicals"); only a whitespace text node between spans marks a
-        # real word boundary.  Merge fragments back into a single word,
-        # keeping the first fragment's start and the last fragment's end.
-        if prev is not None and words and not (prev.tail or ""):
-            words[-1].text += text
-            if w_end is not None:
-                words[-1].end = w_end
-            prev = span
-            continue
+        # real word boundary.  Keep every fragment as its own word — each
+        # with its original timestamps — and flag continuations so renderers
+        # glue them back together without re-introducing spaces.
+        glued = prev is not None and bool(words) and not (prev.tail or "")
         words.append(LyricsWord(
             start=w_start if w_start is not None else start,
             end=w_end,
             text=text,
+            no_space_before=glued,
         ))
         prev = span
     if words:
-        line_text = " ".join(w.text for w in words)
-        return LyricsLine(start=start, end=end, text=line_text, words=words)
+        return LyricsLine(start=start, end=end, text=join_words(words),
+                          words=words)
     text = "".join(elem.itertext()).strip()
     if not text:
         return None

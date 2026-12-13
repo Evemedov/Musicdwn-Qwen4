@@ -49,6 +49,25 @@ class LyricsWord:
     start: float
     end: Optional[float]
     text: str
+    # ``True`` when this word's text continues directly after the previous
+    # word with no whitespace in the source (e.g. lrc.red splitting
+    # "chemicals" into the adjacent fragments "chem"/"i"/"cals").  Renderers
+    # glue such words to the previous one instead of inserting a space, so
+    # every fragment keeps its own timestamps without re-introducing spaces.
+    no_space_before: bool = False
+
+
+def join_words(words: list[LyricsWord]) -> str:
+    """Join word texts into a line, gluing ``no_space_before`` words."""
+    out = ""
+    for word in words:
+        text = word.text.strip()
+        if not text:
+            continue
+        if out and not word.no_space_before:
+            out += " "
+        out += text
+    return out
 
 
 @dataclass
@@ -89,14 +108,19 @@ class Lyrics:
         out: list[str] = []
         for line in self.lines:
             if line.words:
-                parts = [
-                    format_timestamp(word.start, inline=True) + word.text.strip()
-                    for word in line.words
-                    if word.text.strip()
-                ]
+                parts: list[str] = []
+                for word in line.words:
+                    text = word.text.strip()
+                    if not text:
+                        continue
+                    # Space between tokens — except at the line start and
+                    # for word fragments that were glued in the source.
+                    sep = "" if (not parts or word.no_space_before) else " "
+                    parts.append(
+                        sep + format_timestamp(word.start, inline=True) + text)
                 if not parts:
                     continue
-                out.append(format_timestamp(line.start) + " ".join(parts))
+                out.append(format_timestamp(line.start) + "".join(parts))
             else:
                 out.append(format_timestamp(line.start) + line.text)
         return "\n".join(out)
