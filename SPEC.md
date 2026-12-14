@@ -423,3 +423,25 @@ README.md                # quickstart
 ```
 
 ---
+
+## 6. Setup, running and testing
+
+Requires Python 3.11+ and `ffmpeg`/`ffprobe` on PATH. All commands run from
+the repository root:
+
+```bash
+# One-time setup
+python -m venv .venv
+.venv/bin/pip install -r requirements.txt
+
+# Run the app (CLI contract: §2.9)
+.venv/bin/python musicdwn.py download <url> [options]
+
+# Test suite (offline; all unit tests green = standing check, §3)
+.venv/bin/python -m pytest tests/ -q
+
+# Opt-in end-to-end test (real download; §3 standing checks)
+MUSICDWN_E2E=1 .venv/bin/python -m pytest tests/test_e2e_tags.py
+```
+
+---
