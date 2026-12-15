@@ -22,7 +22,7 @@ from .downloader import TrackDownload, download
 from .embed import EmbedError, embed_lyrics, has_lyrics
 from .metadata import ensure_metadata
 from .normalize import normalize_track
-from .providers import build_providers, find_lyrics
+from .providers import ProviderDiagnostics, build_providers, find_lyrics
 
 log = logging.getLogger("musicdwn")
 
@@ -65,13 +65,19 @@ def _youtube_source_id(info: dict) -> Optional[str]:
     return None
 
 
+def _version_callback(value: bool) -> None:
+    if value:
+        typer.echo(f"musicdwn {__version__}")
+        raise typer.Exit()
+
+
 @app.callback()
-def _root() -> None:
+def _root(
+    version: bool = typer.Option(
+        False, "--version", callback=_version_callback, is_eager=True,
+        help="Show version and exit."),
+) -> None:
     """musicdwn — YouTube Music downloader with lyrics embedding."""
-
-
-def _print_version() -> None:
-    typer.echo(f"musicdwn {__version__}")
 
 
 @app.command("download")
@@ -101,7 +107,8 @@ def download_command(
     no_lyrics: bool = typer.Option(
         False, "--no-lyrics", help="Download only; skip the lyrics search."),
     log_level: Optional[str] = typer.Option(
-        None, "--log-level", help="DEBUG | INFO | WARNING | ERROR (default WARNING)."),
+        None, "--log-level",
+        help="DEBUG | INFO | WARNING | ERROR | CRITICAL (default WARNING)."),
 ) -> None:
     """Download <url> and enrich it with lyrics from multiple providers."""
     try:
@@ -130,7 +137,12 @@ def download_command(
     noisy_level = level if level <= logging.DEBUG else logging.WARNING
     for noisy in ("httpx", "httpcore"):
         logging.getLogger(noisy).setLevel(noisy_level)
-    log.debug("effective config: %s", cfg)
+    log.debug(
+        "effective config: output_dir=%s outtmpl=%r format=%s embed_mode=%s "
+        "providers=%s log_level=%s duration_tolerance=%s cookies=%s",
+        cfg.output_dir, cfg.outtmpl, cfg.audio_format, cfg.embed_mode,
+        cfg.provider_order, cfg.log_level, cfg.duration_tolerance,
+        "set" if cfg.cookies else "none")
 
     results, error = download(cfg, url, force=force)
     if error is not None:
@@ -141,6 +153,8 @@ def download_command(
         raise typer.Exit(EXIT_ERROR)
 
     providers = [] if no_lyrics else build_providers(cfg.provider_order)
+    diagnostics = None if no_lyrics else ProviderDiagnostics()
+    lyrics_cache: dict = {}
 
     total = len(results)
     n_downloaded = n_skipped = n_failed = n_no_lyrics = n_embedded = 0
@@ -149,7 +163,9 @@ def download_command(
             if track.status == "failed":
                 n_failed += 1
                 typer.secho(_summary_line(
-                    index, total, track, "FAILED", track.error or "?"), fg="red")
+                    index, total, track,
+                    f"FAILED: {track.error or '?'}", str(track.filepath or "")),
+                    fg="red")
                 continue
             if track.status == "skipped":
                 n_skipped += 1
@@ -158,6 +174,12 @@ def download_command(
                 if track.filepath:
                     ensure_metadata(track.filepath, track.info or {},
                                     overwrite=False)
+                if no_lyrics:
+                    typer.echo(_summary_line(
+                        index, total, track,
+                        "skipped (already downloaded, lyrics skipped)",
+                        str(track.filepath or "")))
+                    continue
                 if track.filepath and has_lyrics(track.filepath):
                     lyric_note = "lyrics present"
                 else:
@@ -179,10 +201,10 @@ def download_command(
                 "duration": track.info.get("duration"),
             }
             if no_lyrics:
+                # No lyric inspection/counting at all in --no-lyrics mode.
                 typer.echo(_summary_line(
-                    index, total, track, "downloaded (lyrics skipped)",
+                    index, total, track, "lyrics: skipped (--no-lyrics)",
                     track.filepath))
-                n_embedded += 1
                 continue
 
             # Normalize BEFORE any provider query; keep raw values for the
@@ -193,7 +215,8 @@ def download_command(
             lyrics = find_lyrics(
                 norm.title, norm.artist, meta["album"], meta["duration"],
                 providers, tolerance=cfg.duration_tolerance,
-                source_id=_youtube_source_id(track.info))
+                source_id=_youtube_source_id(track.info),
+                cache=lyrics_cache, diagnostics=diagnostics)
             if lyrics is None:
                 n_no_lyrics += 1
                 typer.secho(_summary_line(
@@ -218,7 +241,13 @@ def download_command(
                 target))
     finally:
         for p in providers:
-            p.close()
+            try:
+                p.close()
+            except Exception as exc:
+                log.warning("provider %s close failed: %s", p.name, exc)
+
+    if diagnostics is not None and not diagnostics.is_empty():
+        typer.secho(f"Provider issues: {diagnostics.summary()}", fg="yellow")
 
     typer.echo(
         f"\nSummary: {total} entr{'y' if total == 1 else 'ies'} — "
@@ -228,6 +257,8 @@ def download_command(
 
     if n_failed or n_downloaded == 0 and n_skipped == 0:
         raise typer.Exit(EXIT_ERROR)
+    if no_lyrics:
+        raise typer.Exit(EXIT_OK)
     if n_no_lyrics:
         raise typer.Exit(EXIT_PARTIAL)
     raise typer.Exit(EXIT_OK)
@@ -236,9 +267,6 @@ def download_command(
 def main(argv: Optional[list[str]] = None) -> None:
     """Console-script entry point."""
     args = list(sys.argv[1:] if argv is None else argv)
-    if "--version" in args:
-        _print_version()
-        return
     app(args)
 
 

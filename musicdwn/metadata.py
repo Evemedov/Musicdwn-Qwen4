@@ -12,7 +12,7 @@ title             ``TITLE``                   ``TIT2``            ``©nam``
 artist            ``ARTIST``                  ``TPE1``            ``©ART`` + ``aART``
 album             ``ALBUM``                   ``TALB``            ``©alb``
 date              ``DATE``                    ``TDRC``            ``©day`` (year)
-track number      ``TRACKNUMBER``             ``TRK``             ``trkn``
+track number      ``TRACKNUMBER``             ``TRCK``            ``trkn``
 cover art         ``metadata_block_picture``  ``APIC``            ``covr``
 source link       ``LINK``                    ``WXXX`` (desc      ``----:com.apple.iTunes:LINK``
                                       "LINK")
@@ -36,6 +36,7 @@ from __future__ import annotations
 
 import base64
 import logging
+import os
 import shutil
 import struct
 import subprocess
@@ -129,22 +130,55 @@ def meta_from_info(info: dict[str, Any]) -> TrackMeta:
                      link=link)
 
 
-def thumbnail_url(info: dict[str, Any]) -> Optional[str]:
-    """Best embeddable thumbnail URL: prefer JPEG/PNG, else the default.
+def _thumbnail_hint(url: str) -> int:
+    """Fallback resolution hint from common YouTube thumbnail filenames."""
+    name = url.split("?", 1)[0].rsplit("/", 1)[-1].lower()
+    for token, rank in (
+        ("maxresdefault", 1000),
+        ("maxres", 950),
+        ("hq720", 900),
+        ("sddefault", 700),
+        ("hqdefault", 500),
+        ("mqdefault", 300),
+        ("default", 100),
+    ):
+        if token in name:
+            return rank
+    return 0
 
-    YouTube's ``thumbnails`` list is ordered by increasing quality; we take
-    the last JPEG/PNG entry (usually ``maxresdefault.jpg``) and fall back to
-    ``thumbnail`` (typically WebP, converted later if needed).
+
+def thumbnail_url(info: dict[str, Any]) -> Optional[str]:
+    """Highest-resolution embeddable thumbnail URL.
+
+    Prefers JPEG/PNG entries; resolution is compared using the thumbnail's
+    reported width/height when available, otherwise a known YouTube filename
+    hint, then list order.  Falls back to ``thumbnail`` (typically WebP,
+    converted later if needed) when no embeddable entry exists.
     """
     info = info or {}
     best: Optional[str] = None
-    for thumb in info.get("thumbnails") or []:
-        url = thumb.get("url") if isinstance(thumb, dict) else None
-        if not url:
+    best_score: tuple[int, int, int] = (-1, -1, -1)
+    for index, thumb in enumerate(info.get("thumbnails") or []):
+        if not isinstance(thumb, dict):
             continue
-        lowered = url.lower()
-        if lowered.endswith((".jpg", ".jpeg", ".png")):
+        url = thumb.get("url")
+        if not isinstance(url, str) or not url:
+            continue
+        lowered = url.split("?", 1)[0].lower()
+        if not lowered.endswith((".jpg", ".jpeg", ".png")):
+            continue
+        area = 0
+        try:
+            width = int(thumb.get("width") or 0)
+            height = int(thumb.get("height") or 0)
+            if width > 0 and height > 0:
+                area = width * height
+        except (TypeError, ValueError):
+            area = 0
+        score = (area, _thumbnail_hint(lowered), index)
+        if score > best_score:
             best = url
+            best_score = score
     if best:
         return best
     return info.get("thumbnail") or None
@@ -275,7 +309,7 @@ def _sniff_mime(data: bytes) -> str:
 # ---------------------------------------------------------------------- #
 def _write_mp3(path: Path, meta: TrackMeta, cover: Optional[bytes]) -> None:
     from mutagen.id3 import (APIC, ID3NoHeaderError, TALB, TDRC, TIT2,
-                             TPE1, TRK, WXXX)
+                             TPE1, TRCK, WXXX)
     from mutagen.mp3 import MP3
 
     try:
@@ -309,7 +343,7 @@ def _write_mp3(path: Path, meta: TrackMeta, cover: Optional[bytes]) -> None:
     if meta.track_number:
         text = (f"{meta.track_number}/{meta.track_total}"
                 if meta.track_total else str(meta.track_number))
-        tags.add(TRK(encoding=0, text=text))
+        tags.add(TRCK(encoding=3, text=text))
     if meta.link:
         tags.add(WXXX(encoding=3, desc=_LINK_DESC, url=meta.link))
     if cover:
@@ -413,53 +447,181 @@ def _metadata_writer_for(path: Path):
 
 
 # ---------------------------------------------------------------------- #
+# Atomic file replacement + verification
+# ---------------------------------------------------------------------- #
+def _run_atomic(path: Path, operation) -> None:
+    """Run a tagging operation on a temporary copy, then replace atomically."""
+    tmp_path: Optional[Path] = None
+    try:
+        fd, tmp_name = tempfile.mkstemp(
+            dir=path.parent, prefix=f".{path.name}.", suffix=path.suffix)
+        os.close(fd)
+        tmp_path = Path(tmp_name)
+        shutil.copy2(path, tmp_path)
+        operation(tmp_path)
+        os.replace(tmp_path, path)
+        tmp_path = None
+    except EmbedError:
+        raise
+    except Exception as exc:
+        raise EmbedError(f"cannot update metadata for {path}: {exc}") from exc
+    finally:
+        if tmp_path is not None:
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+
+
+# ---------------------------------------------------------------------- #
 # Public API
 # ---------------------------------------------------------------------- #
 def write_track_metadata(path: Path, meta: TrackMeta,
                          cover: Optional[bytes] = None) -> None:
     """Write ``meta`` (and optional cover bytes) into ``path``; verifies.
 
+    The write happens on a temporary copy that replaces the original only
+    after verification succeeds, so a failed save cannot leave partial tags.
     Raises :class:`~musicdwn.embed.EmbedError` on failure.
     """
-    _metadata_writer_for(path)(path, meta, cover)
-    _verify_written(path, meta, cover)
-    _ffprobe_check(path)
+    writer = _metadata_writer_for(path)
+
+    def operation(tmp: Path) -> None:
+        writer(tmp, meta, cover)
+        _verify_written(tmp, meta, cover)
+        _ffprobe_check(tmp)
+
+    _run_atomic(path, operation)
+
+
+def _expect(actual: Any, expected: str, label: str, path: Path) -> None:
+    value = "" if actual is None else str(actual)
+    if value != expected:
+        raise EmbedError(
+            f"{label} verification failed for {path}: "
+            f"expected {expected!r}, got {value!r}")
 
 
 def _verify_written(path: Path, meta: TrackMeta,
                     cover: Optional[bytes]) -> None:
-    """Re-open the file and confirm the tags (and cover) are really there."""
+    """Re-open the file and confirm every expected tag value is present."""
     ext = path.suffix.lower()
     try:
         if ext in _MP3_EXTS:
+            from mutagen.id3 import TXXX, USLT, WXXX
             from mutagen.mp3 import MP3
             tags = MP3(path).tags
-            if meta.title and not (tags and "TIT2" in tags):
-                raise EmbedError(f"TIT2 missing after save: {path}")
-            if cover and not (tags and tags.getall("APIC")):
-                raise EmbedError(f"APIC missing after save: {path}")
-            if meta.link and not (tags
-                                  and tags.getall(f"WXXX:{_LINK_DESC}")):
-                raise EmbedError(f"WXXX link missing after save: {path}")
+
+            def _text(frame_id: str) -> Optional[str]:
+                if tags is None:
+                    return None
+                frames = tags.getall(frame_id)
+                if not frames:
+                    return None
+                text = getattr(frames[0], "text", None)
+                if isinstance(text, (list, tuple)):
+                    return str(text[0]) if text else None
+                return str(text) if text is not None else None
+
+            _expect(_text("TIT2"), meta.title or "", "TIT2", path)
+            _expect(_text("TPE1"), meta.artist or "", "TPE1", path)
+            _expect(_text("TALB"), meta.album or "", "TALB", path)
+            date_value = _text("TDRC") or _text("TYER")
+            _expect(date_value, meta.date or "", "TDRC", path)
+            expected_track = (
+                f"{meta.track_number}/{meta.track_total}"
+                if meta.track_number and meta.track_total
+                else str(meta.track_number) if meta.track_number else ""
+            )
+            track_value = _text("TRCK") or _text("TRK")
+            _expect(track_value, expected_track, "TRCK", path)
+            link_value: Optional[str] = None
+            if tags is not None:
+                for frame in tags.getall("WXXX"):
+                    if isinstance(frame, WXXX) and frame.desc == _LINK_DESC:
+                        link_value = str(frame.url)
+                        break
+            _expect(link_value, meta.link or "", "WXXX link", path)
+            if cover:
+                apics = tags.getall("APIC") if tags is not None else []
+                if not any(bytes(apic.data) == cover for apic in apics):
+                    raise EmbedError(f"APIC cover verification failed: {path}")
+            elif tags is not None and tags.getall("APIC"):
+                raise EmbedError(f"unexpected APIC frame left after save: {path}")
+            # Keep imports referenced for lint clarity (frames handled above).
+            _ = TXXX, USLT
         elif ext in _OGG_EXTS:
+            from mutagen.flac import Picture
             from mutagen.oggopus import OggOpus
-            tags = OggOpus(path).tags
-            if meta.title and not (tags and "TITLE" in tags):
-                raise EmbedError(f"TITLE missing after save: {path}")
-            if cover and not (tags and "metadata_block_picture" in tags):
+            tags = OggOpus(path).tags or {}
+
+            def _ogg_text(key: str) -> Optional[str]:
+                value = tags.get(key)
+                if isinstance(value, (list, tuple)):
+                    return str(value[0]) if value else None
+                return str(value) if value is not None else None
+
+            _expect(_ogg_text("TITLE"), meta.title or "", "TITLE", path)
+            _expect(_ogg_text("ARTIST"), meta.artist or "", "ARTIST", path)
+            _expect(_ogg_text("ALBUM"), meta.album or "", "ALBUM", path)
+            _expect(_ogg_text("DATE"), meta.date or "", "DATE", path)
+            expected_track = str(meta.track_number) if meta.track_number else ""
+            _expect(_ogg_text("TRACKNUMBER"), expected_track, "TRACKNUMBER",
+                    path)
+            _expect(_ogg_text(_LINK_VORBIS), meta.link or "", "LINK", path)
+            pictures = tags.get("metadata_block_picture")
+            if cover:
+                if not pictures:
+                    raise EmbedError(
+                        f"metadata_block_picture missing after save: {path}")
+                raw = pictures[0] if isinstance(pictures, (list, tuple)) else pictures
+                pic = Picture(base64.b64decode(raw))
+                if pic.data != cover:
+                    raise EmbedError(
+                        f"metadata_block_picture data mismatch: {path}")
+            elif pictures:
                 raise EmbedError(
-                    f"metadata_block_picture missing after save: {path}")
-            if meta.link and not (tags and _LINK_VORBIS in tags):
-                raise EmbedError(f"LINK missing after save: {path}")
+                    f"unexpected metadata_block_picture left after save: {path}")
         elif ext in _MP4_EXTS:
             from mutagen.mp4 import MP4
-            tags = MP4(path).tags
-            if meta.title and not (tags and "\xa9nam" in tags):
-                raise EmbedError(f"©nam missing after save: {path}")
-            if cover and not (tags and "covr" in tags):
-                raise EmbedError(f"covr missing after save: {path}")
-            if meta.link and not (tags and _LINK_MP4_KEY in tags):
-                raise EmbedError(f"link atom missing after save: {path}")
+            tags = MP4(path).tags or {}
+
+            def _mp4_text(key: str) -> Optional[str]:
+                value = tags.get(key)
+                if isinstance(value, (list, tuple)):
+                    return str(value[0]) if value else None
+                return str(value) if value is not None else None
+
+            _expect(_mp4_text("\xa9nam"), meta.title or "", "©nam", path)
+            _expect(_mp4_text("\xa9ART"), meta.artist or "", "©ART", path)
+            _expect(_mp4_text("aART"), meta.artist or "", "aART", path)
+            _expect(_mp4_text("\xa9alb"), meta.album or "", "©alb", path)
+            expected_year = meta.date[:4] if meta.date else ""
+            _expect(_mp4_text("\xa9day"), expected_year, "©day", path)
+            trkn = tags.get("trkn")
+            expected_trkn = (
+                (meta.track_number, meta.track_total or 0)
+                if meta.track_number else None
+            )
+            actual_trkn = None
+            if isinstance(trkn, (list, tuple)) and trkn:
+                actual_trkn = tuple(trkn[0]) if isinstance(
+                    trkn[0], (list, tuple)) else trkn[0]
+            if actual_trkn != expected_trkn:
+                raise EmbedError(
+                    f"trkn verification failed for {path}: expected "
+                    f"{expected_trkn!r}, got {actual_trkn!r}")
+            link_atoms = tags.get(_LINK_MP4_KEY)
+            actual_link = None
+            if isinstance(link_atoms, (list, tuple)) and link_atoms:
+                actual_link = bytes(link_atoms[0]).decode("utf-8", "replace")
+            _expect(actual_link, meta.link or "", "LINK atom", path)
+            covr = tags.get("covr")
+            if cover:
+                if not covr or bytes(covr[0]) != cover:
+                    raise EmbedError(f"covr verification failed: {path}")
+            elif covr:
+                raise EmbedError(f"unexpected covr atom left after save: {path}")
         else:
             raise EmbedError(f"unsupported audio format: {ext}")
     except EmbedError:
@@ -468,82 +630,133 @@ def _verify_written(path: Path, meta: TrackMeta,
         raise EmbedError(f"metadata read-back failed for {path}: {exc}") from exc
 
 
+def _read_title(path: Path) -> Optional[str]:
+    ext = path.suffix.lower()
+    if ext in _MP3_EXTS:
+        from mutagen.mp3 import MP3
+        tags = MP3(path).tags
+        if tags is None:
+            return None
+        frames = tags.getall("TIT2")
+        if not frames:
+            return None
+        text = getattr(frames[0], "text", None)
+        if isinstance(text, (list, tuple)):
+            return str(text[0]) if text else None
+        return str(text) if text is not None else None
+    if ext in _OGG_EXTS:
+        from mutagen.oggopus import OggOpus
+        tags = OggOpus(path).tags
+        if not tags or "TITLE" not in tags:
+            return None
+        value = tags["TITLE"]
+        if isinstance(value, (list, tuple)):
+            return str(value[0]) if value else None
+        return str(value)
+    if ext in _MP4_EXTS:
+        from mutagen.mp4 import MP4
+        tags = MP4(path).tags
+        if not tags or "\xa9nam" not in tags:
+            return None
+        value = tags["\xa9nam"]
+        if isinstance(value, (list, tuple)):
+            return str(value[0]) if value else None
+        return str(value)
+    return None
+
+
 def has_basic_metadata(path: Path) -> bool:
-    """Whether ``path`` already carries a title tag.  Never raises."""
+    """Whether ``path`` already carries a non-empty title tag. Never raises."""
     try:
-        ext = path.suffix.lower()
-        if ext in _MP3_EXTS:
-            from mutagen.mp3 import MP3
-            tags = MP3(path).tags
-            return bool(tags and "TIT2" in tags)
-        if ext in _OGG_EXTS:
-            from mutagen.oggopus import OggOpus
-            tags = OggOpus(path).tags
-            return bool(tags and "TITLE" in tags)
-        if ext in _MP4_EXTS:
-            from mutagen.mp4 import MP4
-            tags = MP4(path).tags
-            return bool(tags and "\xa9nam" in tags)
+        title = _read_title(path)
+        return bool(title and title.strip())
     except Exception:
-        pass
-    return False
+        return False
+
+
+def _read_link(path: Path) -> Optional[str]:
+    ext = path.suffix.lower()
+    if ext in _MP3_EXTS:
+        from mutagen.id3 import WXXX
+        from mutagen.mp3 import MP3
+        tags = MP3(path).tags
+        if tags is None:
+            return None
+        for frame in tags.getall("WXXX"):
+            if isinstance(frame, WXXX) and frame.desc == _LINK_DESC:
+                url = str(frame.url or "")
+                return url or None
+        return None
+    if ext in _OGG_EXTS:
+        from mutagen.oggopus import OggOpus
+        tags = OggOpus(path).tags
+        if not tags or _LINK_VORBIS not in tags:
+            return None
+        value = tags[_LINK_VORBIS]
+        if isinstance(value, (list, tuple)):
+            return str(value[0]) if value else None
+        return str(value)
+    if ext in _MP4_EXTS:
+        from mutagen.mp4 import MP4
+        tags = MP4(path).tags
+        if not tags or _LINK_MP4_KEY not in tags:
+            return None
+        value = tags[_LINK_MP4_KEY]
+        if isinstance(value, (list, tuple)) and value:
+            return bytes(value[0]).decode("utf-8", "replace")
+        return str(value)
+    return None
 
 
 def has_link(path: Path) -> bool:
-    """Whether ``path`` already carries the source-link tag.  Never raises."""
+    """Whether ``path`` already carries a non-empty source-link tag."""
     try:
-        ext = path.suffix.lower()
-        if ext in _MP3_EXTS:
-            from mutagen.mp3 import MP3
-            tags = MP3(path).tags
-            return bool(tags and tags.getall(f"WXXX:{_LINK_DESC}"))
-        if ext in _OGG_EXTS:
-            from mutagen.oggopus import OggOpus
-            tags = OggOpus(path).tags
-            return bool(tags and _LINK_VORBIS in tags)
-        if ext in _MP4_EXTS:
-            from mutagen.mp4 import MP4
-            tags = MP4(path).tags
-            return bool(tags and _LINK_MP4_KEY in tags)
+        return bool(_read_link(path))
     except Exception:
-        pass
-    return False
+        return False
 
 
 def _write_link_only(path: Path, link: str) -> None:
     """Append just the source-link tag; every other tag stays untouched."""
     ext = path.suffix.lower()
-    if ext in _OGG_EXTS:
-        from mutagen.oggopus import OggOpus
-        audio = OggOpus(str(path))
-        if audio.tags is None:
-            audio.add_tags()
-        audio.tags[_LINK_VORBIS] = [link]
-        audio.save()
-    elif ext in _MP3_EXTS:
-        from mutagen.id3 import ID3NoHeaderError, WXXX
-        from mutagen.mp3 import MP3
-        audio = MP3(str(path))
-        try:
-            tags = audio.tags
-        except ID3NoHeaderError:
-            tags = None
-        if tags is None:
-            audio.add_tags()
-            tags = audio.tags
-        tags.add(WXXX(encoding=3, desc=_LINK_DESC, url=link))
-        audio.save()
-    elif ext in _MP4_EXTS:
-        from mutagen.mp4 import MP4, MP4FreeForm, MP4Tags
-        audio = MP4(str(path))
-        if audio.tags is None:
-            audio.tags = MP4Tags()
-        audio.tags[_LINK_MP4_KEY] = [MP4FreeForm(link.encode("utf-8"))]
-        audio.save()
-    else:
-        raise EmbedError(f"unsupported audio format for link: {ext}")
-    if not has_link(path):
-        raise EmbedError(f"link missing after save: {path}")
+
+    def operation(tmp: Path) -> None:
+        if ext in _OGG_EXTS:
+            from mutagen.oggopus import OggOpus
+            audio = OggOpus(str(tmp))
+            if audio.tags is None:
+                audio.add_tags()
+            audio.tags[_LINK_VORBIS] = [link]
+            audio.save()
+        elif ext in _MP3_EXTS:
+            from mutagen.id3 import ID3NoHeaderError, WXXX
+            from mutagen.mp3 import MP3
+            audio = MP3(str(tmp))
+            try:
+                tags = audio.tags
+            except ID3NoHeaderError:
+                tags = None
+            if tags is None:
+                audio.add_tags()
+                tags = audio.tags
+            tags.add(WXXX(encoding=3, desc=_LINK_DESC, url=link))
+            audio.save()
+        elif ext in _MP4_EXTS:
+            from mutagen.mp4 import MP4, MP4FreeForm, MP4Tags
+            audio = MP4(str(tmp))
+            if audio.tags is None:
+                audio.tags = MP4Tags()
+            audio.tags[_LINK_MP4_KEY] = [MP4FreeForm(link.encode("utf-8"))]
+            audio.save()
+        else:
+            raise EmbedError(f"unsupported audio format for link: {ext}")
+        actual = _read_link(tmp)
+        if actual != link:
+            raise EmbedError(
+                f"link missing after save: {path} (got {actual!r})")
+        _ffprobe_check(tmp)
+
+    _run_atomic(path, operation)
 
 
 def ensure_metadata(path: Path, info: dict[str, Any], *,

@@ -174,9 +174,12 @@ def download(cfg: Config, url: str, force: bool = False
     failed (bad URL, network outage, ...).  Individual entry failures are
     reported through :attr:`TrackDownload.status` instead.
     """
-    cfg.output_dir.mkdir(parents=True, exist_ok=True)
-    archive_ids: set[str] = set() if force else _load_archive_ids(cfg.archive_path)
     try:
+        try:
+            cfg.output_dir.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            return [], f"cannot create output directory {cfg.output_dir}: {exc}"
+        archive_ids: set[str] = set() if force else _load_archive_ids(cfg.archive_path)
         # Metadata pass: no archive, so every entry (even archived ones) is
         # visible with full metadata for the per-track summary.
         with yt_dlp.YoutubeDL(build_opts(cfg, use_archive=False)) as meta_ydl, \
