@@ -17,7 +17,7 @@ from typing import Optional
 import typer
 
 from . import __version__
-from .config import Config, ConfigError, build_config, provider_settings
+from .config import Config, ConfigError, build_config
 from .downloader import TrackDownload, download
 from .embed import EmbedError, embed_lyrics, has_lyrics
 from .metadata import ensure_metadata
@@ -140,8 +140,7 @@ def download_command(
         _err("no entries found for the given URL")
         raise typer.Exit(EXIT_ERROR)
 
-    providers = [] if no_lyrics else build_providers(
-        cfg.provider_order, provider_settings(cfg))
+    providers = [] if no_lyrics else build_providers(cfg.provider_order)
 
     total = len(results)
     n_downloaded = n_skipped = n_failed = n_no_lyrics = n_embedded = 0

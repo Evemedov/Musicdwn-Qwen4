@@ -22,23 +22,17 @@ from typing import Optional
 from .base import Provider, ProviderError, ProviderUnavailable
 from .models import Lyrics, LyricsType, TrackMatch
 
-from .jellyfin import JellyfinProvider
 from .kugou import KugouProvider
 from .lrclib import LrcLibProvider
 from .lrcred import LrcRedProvider
 from .netease import NeteaseProvider
-from .plex import PlexProvider
 from .spotify import SpotifyProvider
-from .subsonic import SubsonicProvider
 from .ytmusic import YtMusicProvider
 
 log = logging.getLogger(__name__)
 
 #: Provider name → implementation class.
 REGISTRY: dict[str, type[Provider]] = {
-    "subsonic": SubsonicProvider,
-    "jellyfin": JellyfinProvider,
-    "plex": PlexProvider,
     "spotify": SpotifyProvider,
     "ytmusic": YtMusicProvider,
     "lrcred": LrcRedProvider,

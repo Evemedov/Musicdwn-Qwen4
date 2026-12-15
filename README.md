@@ -88,20 +88,13 @@ duration_tolerance = 10
 
 [providers]
 # Default order (shown here; customize to re-rank providers):
-order = ["subsonic", "jellyfin", "plex", "spotify", "ytmusic",
-         "lrcred", "lrclib", "kugou", "netease"]
-
-[subsonic]
-url = "https://audio.example.org"
-username = "user"
-password = "secret"
+order = ["spotify", "ytmusic", "lrcred", "lrclib", "kugou", "netease"]
 ```
 
 The same settings work as environment variables: `MUSICDWN_OUTPUT_DIR`,
 `MUSICDWN_OUTTMPL`, `MUSICDWN_FORMAT`, `MUSICDWN_COOKIES`,
 `MUSICDWN_EMBED_MODE`, `MUSICDWN_PROVIDERS`, `MUSICDWN_DURATION_TOLERANCE`,
-`MUSICDWN_LOG_LEVEL`; server credentials as `SUBSONIC_URL` / `SUBSONIC_USERNAME` /
-`SUBSONIC_PASSWORD`, `JELLYFIN_URL` / `JELLYFIN_TOKEN`, `PLEX_URL` / `PLEX_TOKEN`.
+`MUSICDWN_LOG_LEVEL`.
 
 ## Providers
 
@@ -117,9 +110,6 @@ Matches whose duration differs from the audio by more than
 | kugou | — | public; Chinese catalogue, occasionally unreachable |
 | netease | — | public; some tracks region-blocked |
 | ytmusic | `pip install ytmusicapi` | YouTube Music's own lyrics |
-| subsonic | url + username + password | your Subsonic/FedoraGumbo server |
-| jellyfin | url + token | your Jellyfin server |
-| plex | url + token | experimental; expects a music library |
 | spotify | — | experimental scraping; expected to break at times |
 
 Word-synced lyrics are embedded as **enhanced LRC** (one timestamp per word);

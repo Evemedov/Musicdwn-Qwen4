@@ -120,15 +120,11 @@ values are kept for filenames and display:
 
 ### 2.5 Providers (order configurable)
 
-Default order: `subsonic → jellyfin → plex → spotify → ytmusic → lrcred →
-lrclib → kugou → netease` (config `providers.order`, `--provider` flags, or
-`MUSICDWN_PROVIDERS`).
+Default order: `spotify → ytmusic → lrcred → lrclib → kugou → netease`
+(config `providers.order`, `--provider` flags, or `MUSICDWN_PROVIDERS`).
 
 | Provider   | Mechanism                                                        | Notes |
 |------------|------------------------------------------------------------------|-------|
-| subsonic   | getLyrics API                                                    | needs url+user(+pass/token) |
-| jellyfin   | REST API, `X-Emby-Token`                                         | needs url+token |
-| plex       | REST with `X-Plex-Token`                                         | needs url+token |
 | spotify    | `open.spotify.com` web scraping                                  | **experimental, isolated, best-effort** |
 | ytmusic    | `ytmusicapi` — resolves the known source video id directly (`get_watch_playlist` → `get_lyrics`) | search by title/artist only as fallback when no source id is available |
 | lrcred    | `lrc.red` — TTML **word-level** sync                             | custom contact User-Agent required; ISRC-based |
@@ -138,8 +134,7 @@ lrclib → kugou → netease` (config `providers.order`, `--provider` flags, or
 
 Every provider has: timeouts, retries with **exponential backoff**, and rate
 limiting (min interval). A broken/unconfigured/blocked provider is **logged
-and skipped — it never crashes the run**. Unconfigured server providers
-(subsonic/jellyfin/plex) are simply not attempted.
+and skipped — it never crashes the run**.
 
 **Done when**
 
@@ -236,12 +231,10 @@ every download result:
 ### 2.8 Configuration
 
 **Precedence (fixed):** CLI flags **>** environment variables **>** TOML
-file **>** built-in defaults. No secrets hardcoded; credentials come from
-config file or env (`SUBSONIC_URL/USERNAME/PASSWORD/TOKEN`, likewise
-`JELLYFIN_*`, `PLEX_*`; env vars for general settings are
+file **>** built-in defaults. No secrets hardcoded; env vars for settings are
 `MUSICDWN_OUTPUT_DIR`, `MUSICDWN_OUTTMPL`, `MUSICDWN_FORMAT`,
 `MUSICDWN_COOKIES`, `MUSICDWN_EMBED_MODE`, `MUSICDWN_PROVIDERS`,
-`MUSICDWN_LOG_LEVEL`, `MUSICDWN_DURATION_TOLERANCE`).
+`MUSICDWN_LOG_LEVEL`, `MUSICDWN_DURATION_TOLERANCE`.
 
 Relative paths resolve against the config file's directory (CWD if no file).
 Invalid values (bad format, bad log level, missing cookies file, bad TOML)
@@ -411,8 +404,7 @@ musicdwn/
     models.py            # Lyrics, LyricsType, TrackMatch
     base.py              # Provider base: throttle, retry, backoff
     parsing.py           # LRC / TTML / tlayered parsers
-    subsonic.py jellyfin.py plex.py spotify.py
-    ytmusic.py lrcred.py lrclib.py kugou.py netease.py
+    spotify.py ytmusic.py lrcred.py lrclib.py kugou.py netease.py
     __init__.py          # REGISTRY + find_lyrics (strict priority)
 tests/                   # normalize, parsing, priority, metadata (pytest);
                          # test_e2e_tags.py opt-in via MUSICDWN_E2E=1

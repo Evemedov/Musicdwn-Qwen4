@@ -1,9 +1,8 @@
 """Configuration: CLI flags > environment variables > TOML file > defaults.
 
 The TOML file (path via ``--config``) covers output path/filename template,
-format selection, cookies.txt, embedding mode, provider order, Subsonic /
-Jellyfin / Plex credentials and logging level.  No secrets are hardcoded;
-credentials may come from the config file or environment variables.
+format selection, cookies.txt, embedding mode, provider order and logging
+level.  No secrets are hardcoded.
 """
 
 from __future__ import annotations
@@ -35,22 +34,6 @@ class ConfigError(ValueError):
 
 
 @dataclass
-class ServerConfig:
-    """Credentials/endpoint for a media-server lyrics provider."""
-
-    url: Optional[str] = None
-    username: Optional[str] = None
-    password: Optional[str] = None
-    token: Optional[str] = None
-
-    def as_dict(self) -> dict[str, Any]:
-        return {k: v for k, v in {
-            "url": self.url, "username": self.username,
-            "password": self.password, "token": self.token,
-        }.items() if v}
-
-
-@dataclass
 class Config:
     output_dir: Path = field(default_factory=lambda: DEFAULT_OUTPUT_DIR)
     outtmpl: str = DEFAULT_OUTTMPL
@@ -60,9 +43,6 @@ class Config:
     provider_order: list[str] = field(default_factory=lambda: list(DEFAULT_ORDER))
     log_level: str = "WARNING"
     duration_tolerance: float = 10.0
-    subsonic: ServerConfig = field(default_factory=ServerConfig)
-    jellyfin: ServerConfig = field(default_factory=ServerConfig)
-    plex: ServerConfig = field(default_factory=ServerConfig)
 
     @property
     def archive_path(self) -> Path:
@@ -89,17 +69,6 @@ def load_toml(path: Path) -> dict[str, Any]:
             return tomllib.load(fh)
     except tomllib.TOMLDecodeError as exc:
         raise ConfigError(f"invalid TOML in {path}: {exc}") from exc
-
-
-def _server_from_section(section: dict[str, Any],
-                         env_prefix: str) -> ServerConfig:
-    return ServerConfig(
-        url=_env(f"{env_prefix}_URL") or section.get("url"),
-        username=_env(f"{env_prefix}_USERNAME") or section.get("username"),
-        password=_env(f"{env_prefix}_PASSWORD") or section.get("password"),
-        token=_env(f"{env_prefix}_TOKEN") or section.get("token")
-        or section.get("api_key"),
-    )
 
 
 def build_config(
