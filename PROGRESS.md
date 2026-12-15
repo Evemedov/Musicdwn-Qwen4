@@ -2,8 +2,8 @@
 
 - **Date:** 2026-12-15
 - **Scope:** `SPEC.md`, `musicdwn.py`, and the `musicdwn/` package
-- **Status:** review complete; no fixes implemented yet
-- **Test note:** `pytest` is not installed in `.venv`, so the test suite could not be run. Findings below are from static review, except item 1, which was verified against the live lrclib and lrc.red APIs.
+- **Status:** review complete; fixes implemented on `dev` (see Implementation status below)
+- **Test note:** The original findings below are from static review (except item 1, verified against the live lrclib and lrc.red APIs). `pytest` was installed in `.venv` for the implementation and the full offline suite passes (`151 passed, 1 skipped`).
 
 ---
 
@@ -305,6 +305,41 @@ removal.
 10. Fix parser/rendering edge cases (item 10).
 11. Add provider lifecycle, caching, and CLI robustness fixes (item 11).
 12. Reconcile `SPEC.md` and README with the final behavior (item 12).
+
+---
+
+## Implementation status (2026-12-15)
+
+- [x] Item 1 — raw provider query params (httpx encodes once); mocked exact
+      query-string tests in `tests/test_providers_extra.py`.
+- [x] Item 2 — debug config log redacts/omits config secrets; CLI test asserts
+      cookie path is not leaked.
+- [x] Item 3 — atomic sidecar writes with `EmbedError` wrapping, opposite
+      suffix removal, readback verification, xattr-marked/parsed sidecars;
+      tests in `tests/test_embed_extra.py`.
+- [x] Item 4 — centralized `lyrics_from_text()` classification, enhanced LRC
+      parsing, no single-line timestamp corruption; parser/provider tests.
+- [x] Item 5 — `--no-lyrics` distinct skipped outcome, no lyric inspection or
+      counting, exit 0 unless download/embed failure; CLI tests.
+- [x] Item 6 — Unicode normalization, hyphenated artist splits, start-anchored
+      feature detection, nested/mismatched bracket handling; extra tests.
+- [x] Item 7 — strict config types/ranges, non-negative finite tolerance,
+      filesystem error wrapping, unknown/duplicate provider handling, eager
+      `--version`; tests in `tests/test_config_extra.py`.
+- [x] Item 8 — server providers removed (decision above); Kugou HTTPS/keyword/
+      base64 fixes, Spotify opt-in/relevance, YT Music throttled/retrying
+      calls and source fallback, relevance threshold.
+- [x] Item 9 — exact-value verification for all fields/containers, empty-title
+      handling, standard `TRCK`, atomic temp-copy/replace, explicit thumbnail
+      resolution selection; tests in `tests/test_metadata_extra.py`.
+- [x] Item 10 — timestamp rounding carry, semantic `tlayered` spacing, timed
+      spans for TTML `WORD`, enhanced LRC detection, stricter times; tests in
+      `tests/test_parsing_extra.py`.
+- [x] Item 11 — source/metadata fallback, run-scoped/provider cache without
+      caching failures, guarded `close()`, aggregated provider diagnostics;
+      provider and CLI tests.
+- [x] Item 12 — `SPEC.md`, `README.md`, `musicdwn.example.toml`, and
+      `embed.py` documentation reconciled with final behavior.
 
 ---
 

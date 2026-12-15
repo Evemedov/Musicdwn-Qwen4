@@ -87,12 +87,19 @@ values are kept for filenames and display:
 
 - Strip decorations: `(Official Video)`, `(Lyrics)`, `(HQ)`, `(Remastered
   …)`, `(feat. X)` and similar bracketed noise.
-- Move featured artists out of the title into the artist field
-  (`feat.` / `ft.` / `with.` variants, with/without dot).
+- Move featured artists out of the title into the artist field when a
+  bracket group starts with `feat.` / `ft.` / `featuring` / `with`
+  (with/without dot); instrumentation credits such as `(with strings)` are
+  treated as decorations.
 - Split `Artist - Title` titles when the left side plausibly is the artist
   (similarity check against known artist to avoid false splits).
 - Strip `VEVO`/channel suffixes; collapse whitespace; casefold for
   comparison only.
+- Comparison keys are Unicode-aware (casefolded accented, Cyrillic, CJK and
+  other non-Latin text is preserved), not ASCII-only.
+- Nested and mismatched brackets are handled explicitly; only bracket groups
+  beginning with a feature keyword are treated as featured artists (so
+  `(with strings)` is decoration and `(Dance with Me)` stays in the title).
 
 **Done when**
 
@@ -109,9 +116,15 @@ values are kept for filenames and display:
   providers: if a provider only has plain lyrics while we seek word-synced,
   it is skipped, not downgraded.
 - Within a provider, candidate matches are disambiguated by **duration**
-  (tolerance default 10 s, configurable).
-- Fetched results are cached per (provider, external id).
-- `--no-lyrics` skips the whole search phase.
+  (tolerance default 10 s, configurable, finite and non-negative) and a
+  minimum title/artist relevance threshold. Candidates with unknown duration
+  cannot be rejected on duration alone; the relevance check guards unrelated
+  matches.
+- Successful fetched results are cached per `(provider, external id)` for the
+  whole run (shared across tracks). Empty/failed fetches are not cached, so a
+  transient failure can be retried on a later track.
+- `--no-lyrics` skips the whole search phase; no lyrics inspection or
+  counting happens in that mode.
 
 **Done when**
 
@@ -120,21 +133,27 @@ values are kept for filenames and display:
 
 ### 2.5 Providers (order configurable)
 
-Default order: `spotify → ytmusic → lrcred → lrclib → kugou → netease`
+Default order: `ytmusic → lrcred → lrclib → kugou → netease`
 (config `providers.order`, `--provider` flags, or `MUSICDWN_PROVIDERS`).
+`spotify` is opt-in only via explicit `--provider spotify` / config; it is
+not in the default order. Unknown provider names are configuration errors;
+duplicates are removed while preserving the first occurrence.
 
 | Provider   | Mechanism                                                        | Notes |
 |------------|------------------------------------------------------------------|-------|
-| spotify    | `open.spotify.com` web scraping                                  | **experimental, isolated, best-effort** |
-| ytmusic    | `ytmusicapi` — resolves the known source video id directly (`get_watch_playlist` → `get_lyrics`) | search by title/artist only as fallback when no source id is available |
-| lrcred    | `lrc.red` — TTML **word-level** sync                             | custom contact User-Agent required; ISRC-based |
-| lrclib     | v2 API (`/api/v2/search`, `/api/get/<id>`)                       | plain + LRC |
-| kugou      | search API                                                       | often returns empty candidates |
+| spotify    | `open.spotify.com` web scraping                                  | **experimental, opt-in only, best-effort**; only relevant embedded track ids are returned |
+| ytmusic    | `ytmusicapi` — resolves the known source video id directly (`get_watch_playlist` → `get_lyrics`) | falls back to metadata search when the source lookup fails or has no lyrics |
+| lrcred    | `lrc.red` — TTML **word-level** sync                             | custom contact User-Agent required; ISRC-based; transient failures are not cached |
+| lrclib     | v2 API (`/api/v2/search`, `/api/get/<id>`)                       | plain + LRC; query is passed raw so httpx encodes it once |
+| kugou      | HTTPS search API + lyric download                                | keyword + hash lookup; base64 lyric content decoded |
 | netease    | search + lyric-by-id                                             | search frequently blocked (-462/encrypted); lyric-by-id works |
 
 Every provider has: timeouts, retries with **exponential backoff**, and rate
-limiting (min interval). A broken/unconfigured/blocked provider is **logged
-and skipped — it never crashes the run**.
+limiting (min interval); SDK-backed `ytmusic` calls share the same
+throttle/retry/timeout policy. A broken/unconfigured/blocked provider is
+**logged and skipped — it never crashes the run**. Failures are aggregated
+into a final `Provider issues: ...` line when any provider failed during the
+run.
 
 **Done when**
 
@@ -160,11 +179,16 @@ and skipped — it never crashes the run**.
     versions are still recognised on read-back and removed when a file is
     re-embedded.
 - **sidecar**: writes `.lrc` (synced/word) or `.txt` (plain) next to the
-  audio file; the audio file itself stays untouched.
+  audio file; the audio file itself stays untouched. Writes go through a
+  temporary file + `os.replace()` and OS errors become `EmbedError`. Writing
+  one sidecar type removes the opposite suffix. A `.txt` sidecar carries the
+  extended attribute `user.musicdwn.sidecar=1`; on re-runs an `.lrc` counts
+  only if it parses as timestamped LRC and a `.txt` only if it is non-empty
+  and marked, so unrelated text files are not mistaken for lyrics.
 
-After embedding, a **readback verification** runs (mutagen re-open; `ffprobe`
-on the container) so a corrupt write is reported as a failure, not silently
-accepted.
+After embedding, a **readback verification** runs (mutagen re-open; sidecar
+content re-read; `ffprobe` on the container) so a corrupt write is reported
+as a failure, not silently accepted.
 
 Descriptive tags and cover art are written separately from lyrics — see
 §2.7; the two coexist in the same file.
@@ -191,7 +215,7 @@ every download result:
   | artist    | `ARTIST`               | `TPE1`        | `©ART`, `aART` |
   | album     | `ALBUM`                | `TALB`        | `©alb`         |
   | date      | `DATE` (ISO)           | `TDRC`        | `©day` (year)  |
-  | track no. | `TRACKNUMBER`          | `TRK`/`TRCK`  | `trkn`         |
+  | track no. | `TRACKNUMBER`          | `TRCK`        | `trkn`         |
   | cover     | `metadata_block_picture` ( FLAC picture, type 3 ) | `APIC` | `covr` |
   | link      | `LINK`                 | `WXXX` (desc `LINK`) | `----:com.apple.iTunes:LINK` |
 
@@ -206,12 +230,15 @@ every download result:
   ffmpeg. No ffmpeg (or no thumbnail) → text tags are still written, cover
   skipped with a warning.
 - **Backfill**: on re-runs, skipped (already-downloaded) files are tagged
-  **only when they lack a title tag**; tagged files keep their other tags
-  but still get a missing `link` tag appended, so older files are enriched
-  without being rewritten. Fresh downloads always rewrite tags.
-- Write is **read-back verified** (mutagen re-open + ffprobe container
-  check). Failures are logged as warnings and never change exit codes —
-  lyrics remain the exit-code contract.
+  **only when they lack a non-empty title tag**; tagged files keep their
+  other tags but still get a missing `link` tag appended, so older files are
+  enriched without being rewritten. Fresh downloads always rewrite tags.
+- Write is **read-back verified** with exact values for every field/container
+  (mutagen re-open + ffprobe container check). Writes happen on a temporary
+  copy that atomically replaces the original only after verification
+  succeeds, so a failed save cannot leave partial tags. Failures are logged
+  as warnings and never change exit codes — lyrics remain the exit-code
+  contract.
 - Metadata tags and lyrics tags coexist in the same file (verified per
   container).
 
@@ -237,8 +264,13 @@ file **>** built-in defaults. No secrets hardcoded; env vars for settings are
 `MUSICDWN_LOG_LEVEL`, `MUSICDWN_DURATION_TOLERANCE`.
 
 Relative paths resolve against the config file's directory (CWD if no file).
-Invalid values (bad format, bad log level, missing cookies file, bad TOML)
-are configuration errors → exit code 2 with a clear message.
+Invalid values (bad format, bad log level, missing cookies file, bad TOML,
+wrong section/field types, negative/non-finite `duration_tolerance`, unknown
+or duplicate provider names, unreadable config paths) are configuration
+errors → exit code 2 with a clear message. `--version` is a proper eager
+option, so option values that happen to be `--version` are not misinterpreted.
+An unwritable output directory is reported as a normal download error rather
+than an uncaught traceback.
 
 **Done when**
 
@@ -260,7 +292,7 @@ musicdwn download <url> [options]
   --force                   re-download despite archive
   --no-lyrics               download only
   --config FILE             TOML config
-  --log-level L             DEBUG | INFO | WARNING | ERROR
+  --log-level L             DEBUG | INFO | WARNING | ERROR | CRITICAL
   --version
 ```
 
@@ -268,17 +300,22 @@ Output contract:
 
 - One **summary line per track**: `[i/N] Artist - Title | <status> | <path>`
   where status is `lyrics: <type> (<provider>) → <mode>`,
-  `lyrics: not found`, `skipped (already downloaded, lyrics present|no
-  lyrics)`, `FAILED: <reason>` or `EMBED FAILED: <reason>`.
+  `lyrics: not found`, `lyrics: skipped (--no-lyrics)` on fresh downloads,
+  `skipped (already downloaded, lyrics present|no lyrics)` or
+  `skipped (already downloaded, lyrics skipped)` with `--no-lyrics`,
+  `FAILED: <reason>` or `EMBED FAILED: <reason>`.
+- Optional diagnostic line before the summary when providers failed:
+  `Provider issues: <provider>: <reasons>; ...`
 - Final line: `Summary: N entries — D downloaded, S skipped, E with lyrics,
-  X without lyrics, F failed.`
+  X without lyrics, F failed.` In `--no-lyrics` mode E and X are 0 (lyrics
+  are neither inspected nor counted).
 
 **Exit codes (fixed):**
 
 | Code | Meaning |
 |------|---------|
-| 0    | everything succeeded (all tracks have lyrics or were already done with lyrics) |
-| 1    | partial: downloads fine, but at least one track finished **without lyrics** |
+| 0    | everything succeeded (all tracks have lyrics or were already done with lyrics), or `--no-lyrics` with no download/embed failures |
+| 1    | partial: downloads fine, but at least one track finished **without lyrics** (not used in `--no-lyrics` mode) |
 | 2    | error: download/embed failure, fatal config error, or nothing processed |
 
 **Done when**
@@ -349,8 +386,9 @@ empty → exercises the `Artist - Title` split and decoration stripping).
    type hit; if no provider offers the top type, it falls to the next type
    in the whole provider list, in order.
 5. **spotify provider is experimental scraping** of open.spotify.com
-   (client-rendered, no public API). It is isolated in its own module and
-   degrades to "skipped" on any failure. It may stop working at any time.
+   (client-rendered, no public API). It is opt-in only (not in the default
+   order), isolated in its own module, and degrades to "skipped" on any
+   failure. It may stop working at any time.
 6. **kugou/netease are region/anti-bot sensitive.** Search endpoints
    frequently return encrypted or `-462` responses; those are logged and
    skipped. netease lyric-by-id works when an id is known.
@@ -386,6 +424,11 @@ empty → exercises the `Artist - Title` split and decoration stripping).
     count as "lyrics present" on re-runs, but are only renamed when the file
     is actually re-embedded (`--force`). The `link` tag is best-effort: files
     downloaded before it existed get it appended on the next re-run.
+18. **Plain sidecars are identified with a Linux extended attribute.** A
+    musicdwn-written `.txt` sidecar is marked with `user.musicdwn.sidecar=1`;
+    if the attribute is lost (e.g. copied by a tool that drops xattrs) the
+    sidecar may not be counted as existing lyrics. `.lrc` sidecars are
+    validated by parsing instead of relying on the attribute.
 
 ---
 

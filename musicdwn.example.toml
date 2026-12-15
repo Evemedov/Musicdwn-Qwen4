@@ -27,13 +27,15 @@ embed_mode = "metadata"
 log_level = "WARNING"
 
 # Duration mismatch tolerance (seconds) for disambiguating candidate matches.
+# Must be finite and non-negative.
 duration_tolerance = 10
 
 [providers]
 # Provider order per lyrics type; the first provider yielding the sought type
 # wins.  Types are sought strictly: word-synced → line-synced → plain.
+# Unknown provider names are configuration errors; duplicates are ignored.
+# `spotify` is experimental and opt-in only (not in the default order).
 order = [
-  "spotify",
   "ytmusic",
   "lrcred",
   "lrclib",
