@@ -15,6 +15,7 @@ This module is standalone (no network, no I/O) and unit-tested.
 from __future__ import annotations
 
 import re
+import unicodedata
 from dataclasses import dataclass
 from typing import Optional
 
@@ -42,15 +43,21 @@ _DECOR_PATTERNS = (
     r"official",
     r"new\s+release",
     r"out\s+now",
+    # Instrumentation credits like "(with strings)" are not featured artists.
+    r"with\s+(?:strings?|orchestra|choir|piano|guitar|band|ensemble|"
+    r"vocals?|synth(?:s|esizer)?|sax(?:ophone)?|drums?|percussion|brass|"
+    r"horns?|strings?\s+section)",
 )
 
-# "feat. X" / "ft. X" / "featuring X" / "with X" inside a decoration group.
-# The optional-dot form is matched explicitly because "\b" does not fire
-# between "." and a following space.
-_FEAT_RE = re.compile(r"(?i)\b(?:feat|featuring|ft|with)\b\.?\s+(.+)$")
+# "feat. X" / "ft. X" / "featuring X" / "with X" at the *start* of a
+# bracketed group.  The optional-dot form is matched explicitly because "\b"
+# does not fire between "." and a following space.
+_FEAT_RE = re.compile(r"(?i)^\s*(?:feat|featuring|ft|with)\b\.?\s+(.+)$")
 
-# "Artist - Title" / "Artist – Title" / "Artist — Title"
-_SPLIT_RE = re.compile(r"^\s*([^|–—-]{1,80}?)\s+[-–—]\s+(.+)$")
+# "Artist - Title" / "Artist – Title" / "Artist — Title".  Hyphens inside the
+# left-hand side (e.g. "Jay-Z", "Twenty-One Pilots") are allowed; only a dash
+# surrounded by whitespace is the separator.
+_SPLIT_RE = re.compile(r"^\s*([^|]{1,80}?)\s+[-–—]\s+(.+)$")
 
 _VEVO_RE = re.compile(r"(?i)\bvevo\b")
 _FEAT_CANON_RE = re.compile(r"(?i)\b(?:ft|featuring|with)\b\.?")
@@ -77,8 +84,8 @@ def norm_key(text: Optional[str]) -> str:
     """
     if not text:
         return ""
-    lowered = text.casefold()
-    words = re.sub(r"[^a-z0-9]+", " ", lowered)
+    lowered = unicodedata.normalize("NFKC", str(text)).casefold()
+    words = "".join(ch if ch.isalnum() else " " for ch in lowered)
     return _WS_RE.sub(" ", words).strip()
 
 
@@ -113,6 +120,68 @@ def _is_decoration(content: str) -> bool:
     for pattern in _DECOR_PATTERNS:
         key = re.sub(rf"(?:^|\s)(?:{pattern})(?=\s|$)", " ", key)
     return not _WS_RE.sub(" ", key).strip()
+
+
+_OPEN_TO_CLOSE = {"(": ")", "[": "]"}
+
+
+def _rewrite_bracket_groups(text: str, transform) -> str:
+    """Rewrite balanced ``(...)`` / ``[...]`` groups, handling nesting.
+
+    ``transform(content)`` returns ``None`` to keep the group (with nested
+    groups already rewritten), ``""`` to drop it, or a replacement string.
+    Mismatched delimiters do not pair up; unbalanced openings stay literal.
+    """
+    out: list[str] = []
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if ch not in _OPEN_TO_CLOSE:
+            out.append(ch)
+            i += 1
+            continue
+        stack = [ch]
+        j = i + 1
+        while j < n and stack:
+            current = text[j]
+            if current in _OPEN_TO_CLOSE:
+                stack.append(current)
+            elif current in ")]":
+                expected = _OPEN_TO_CLOSE[stack[-1]]
+                if current == expected:
+                    stack.pop()
+            j += 1
+        if stack:
+            out.append(ch)
+            i += 1
+            continue
+        close = text[j - 1]
+        inner = _rewrite_bracket_groups(text[i + 1:j - 1], transform)
+        replacement = transform(inner)
+        if replacement is None:
+            out.append(ch + inner.strip() + close)
+        else:
+            out.append(replacement)
+        i = j
+    return "".join(out)
+
+
+def _artist_name_keys(artist: str) -> set[str]:
+    """Normalized full names present in an artist/feature string."""
+    keys: set[str] = set()
+    full = norm_key(artist)
+    if full:
+        keys.add(full)
+    parts = re.split(
+        r"(?i)\b(?:feat|ft|featuring|with)\b\.?|[,&]|\band\b|\bx\b",
+        artist,
+    )
+    for part in parts:
+        key = norm_key(part)
+        if key:
+            keys.add(key)
+    return keys
 
 
 def _strip_vevo(artist: str) -> str:
@@ -169,24 +238,24 @@ def normalize_track(title: Optional[str], artist: Optional[str]) -> NormalizedTr
 
     features: list[str] = []
 
-    def _transform_group(m: "re.Match[str]") -> str:
-        content = m.group(1).strip()
-        feat_match = _FEAT_RE.search(content)
+    def _transform_group(content: str) -> Optional[str]:
+        content = content.strip()
+        if _is_decoration(content):
+            return ""
+        feat_match = _FEAT_RE.match(content)
         if feat_match:
             names = _split_feature_names(feat_match.group(1))
             # Keep any non-feat decoration words out; the group is consumed.
             features.extend(names)
             return ""
-        if _is_decoration(content):
-            return ""
-        return m.group(0)  # meaningful bracket content (e.g. "(Live at ...)")
+        return None  # meaningful bracket content (e.g. "(Live at ...)")
 
-    title_clean = re.sub(r"[(\[]([^)\]]*)[)\]]", _transform_group, title_clean)
+    title_clean = _rewrite_bracket_groups(title_clean, _transform_group)
 
     artist_clean = _strip_vevo(artist_clean)
     artist_clean = _canon_features(artist_clean)
     if features:
-        existing = set(norm_key(artist_clean).split())
+        existing = _artist_name_keys(artist_clean)
         extra = [name for name in features if norm_key(name) not in existing]
         if extra:
             artist_clean = f"{artist_clean} feat. {', '.join(extra)}".strip()

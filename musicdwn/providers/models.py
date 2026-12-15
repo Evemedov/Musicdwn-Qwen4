@@ -36,9 +36,11 @@ def format_timestamp(seconds: float, inline: bool = False) -> str:
     """
     if seconds is None or seconds < 0:
         seconds = 0.0
-    minutes = int(seconds // 60)
-    secs = seconds - minutes * 60
-    body = f"{minutes:02d}:{secs:05.2f}"
+    # Round to centiseconds first so values such as 59.999 carry into the
+    # next minute instead of producing invalid ``[01:60.00]`` timestamps.
+    total_cs = int(round(float(seconds) * 100))
+    minutes, cs = divmod(total_cs, 6000)
+    body = f"{minutes:02d}:{cs // 100:02d}.{cs % 100:02d}"
     return f"<{body}>" if inline else f"[{body}]"
 
 

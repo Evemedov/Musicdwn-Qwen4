@@ -15,8 +15,8 @@ from typing import Any, Optional
 
 from ..normalize import token_similarity
 from .base import Provider, ProviderUnavailable
-from .models import Lyrics, LyricsLine, LyricsType, TrackMatch
-from .parsing import lyrics_from_lrc, parse_tlayered
+from .models import Lyrics, TrackMatch
+from .parsing import lyrics_from_text, parse_tlayered
 
 log = logging.getLogger(__name__)
 
@@ -107,12 +107,7 @@ class NeteaseProvider(Provider):
         if isinstance(lrc_obj, dict):
             text = lrc_obj.get("lyric")
             if isinstance(text, str) and text.strip():
-                lyrics = lyrics_from_lrc(text, self.name)
+                lyrics = lyrics_from_text(text, self.name)
                 if lyrics is not None and not lyrics.is_empty():
                     return lyrics
-                return Lyrics(
-                    type=LyricsType.PLAIN,
-                    provider=self.name,
-                    lines=[LyricsLine(start=0.0, text=text.strip())],
-                )
         return None

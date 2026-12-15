@@ -7,19 +7,20 @@ is wrapped and the provider degrades gracefully when endpoints change.
 
 from __future__ import annotations
 
+import base64
 import logging
 from typing import Any, Optional
 
 from ..normalize import token_similarity
 from .base import Provider, ProviderUnavailable
 from .models import Lyrics, TrackMatch
-from .parsing import lyrics_from_lrc
+from .parsing import lyrics_from_text
 
 log = logging.getLogger(__name__)
 
 _HEADERS = {
     "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36",
-    "Referer": "http://www.kugou.com/",
+    "Referer": "https://www.kugou.com/",
 }
 
 
@@ -39,7 +40,7 @@ class KugouProvider(Provider):
             "pagesize": "5",
         }
         data = self.get_json(
-            "http://mobilecdn.kugou.com/api/v3/search/song",
+            "https://mobilecdn.kugou.com/api/v3/search/song",
             params=params, headers=_HEADERS)
         info = ((data or {}).get("data") or {}).get("info") or []
         matches: list[TrackMatch] = []
@@ -74,13 +75,41 @@ class KugouProvider(Provider):
             ))
         return matches
 
+    @staticmethod
+    def _decode_content(content: str) -> Optional[str]:
+        """Decode the base64 LRC payload returned by Kugou's download API."""
+        compact = "".join(content.split())
+        if not compact:
+            return None
+        padded = compact + "=" * (-len(compact) % 4)
+        try:
+            raw = base64.b64decode(padded, validate=True)
+            text = raw.decode("utf-8-sig")
+            if text.strip():
+                return text
+        except Exception as exc:
+            log.debug("kugou: cannot decode base64 lyric content: %s", exc)
+        # Some endpoints occasionally return plain LRC text already.
+        if "[" in content and "]" in content:
+            return content
+        return None
+
     def fetch_lyrics(self, match: TrackMatch) -> Optional[Lyrics]:
-        # Step 1: find lyric candidates for the song hash.
+        # Step 1: find lyric candidates by song name (with the hash as a
+        # separate supported parameter).
+        params: dict[str, str] = {
+            "ver": "1",
+            "man": "yes",
+            "client": "mobi",
+            "keyword": f"{match.title} {match.artist}".strip(),
+            "hash": match.external_id,
+        }
+        if match.duration:
+            params["duration"] = str(int(round(match.duration * 1000)))
         try:
             data = self.get_json(
-                "http://lyrics.kugou.com/search",
-                params={"ver": "1", "man": "yes", "client": "mobi",
-                        "keyword": match.external_id},
+                "https://lyrics.kugou.com/search",
+                params=params,
                 headers=_HEADERS)
         except Exception as exc:
             log.debug("kugou: lyric search failed for %s: %s",
@@ -94,7 +123,7 @@ class KugouProvider(Provider):
         # Step 2: download the LRC content.
         try:
             payload = self.get_json(
-                "http://lyrics.kugou.com/download",
+                "https://lyrics.kugou.com/download",
                 params={"ver": "1", "client": "pc", "fmt": "lrc",
                         "id": candidate.get("id"),
                         "accesskey": candidate.get("accesskey")},
@@ -106,4 +135,7 @@ class KugouProvider(Provider):
         content = (payload or {}).get("content")
         if not isinstance(content, str) or not content.strip():
             return None
-        return lyrics_from_lrc(content, self.name)
+        text = self._decode_content(content)
+        if not text:
+            return None
+        return lyrics_from_text(text, self.name)

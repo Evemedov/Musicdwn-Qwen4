@@ -14,6 +14,7 @@ import re
 from typing import Optional
 from urllib.parse import quote
 
+from ..normalize import norm_key
 from .base import Provider, ProviderUnavailable
 from .models import Lyrics, TrackMatch
 
@@ -45,17 +46,37 @@ class SpotifyProvider(Provider):
         except Exception as exc:
             log.debug("spotify: search page unavailable: %s", exc)
             raise ProviderUnavailable(f"spotify: search failed: {exc}") from exc
-        # Look for embedded track URIs in the server-rendered payload.
-        track_ids = re.findall(r"spotify:track:([A-Za-z0-9]{22})", html)
+        # Look for embedded track URIs in the server-rendered payload and
+        # only keep ids whose nearby metadata is relevant to this query.
+        track_ids = list(dict.fromkeys(
+            re.findall(r"spotify:track:([A-Za-z0-9]{22})", html)))
         if not track_ids:
             log.debug("spotify: no embedded track data found for %r "
                       "(page is client-rendered)", title)
             return []
-        # Without an auth token no lyrics can be retrieved; report the first
+        title_tokens = set(norm_key(title).split())
+        artist_tokens = set(norm_key(artist).split())
+        relevant: list[str] = []
+        for track_id in track_ids:
+            for match in re.finditer(
+                    rf"spotify:track:{re.escape(track_id)}", html):
+                context = html[max(0, match.start() - 500):
+                               match.end() + 500]
+                context_tokens = set(norm_key(context).split())
+                if not title_tokens or not title_tokens.issubset(context_tokens):
+                    continue
+                if artist_tokens and not (artist_tokens & context_tokens):
+                    continue
+                relevant.append(track_id)
+                break
+        if not relevant:
+            log.debug("spotify: no relevant embedded track id for %r", title)
+            return []
+        # Without an auth token no lyrics can be retrieved; report a relevant
         # match so fetch_lyrics can attempt (and gracefully fail) the lookup.
         return [TrackMatch(
             provider=self.name,
-            external_id=track_ids[0],
+            external_id=relevant[0],
             title=title,
             artist=artist,
             album=album,

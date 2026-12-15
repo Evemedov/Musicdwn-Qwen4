@@ -1,15 +1,16 @@
 """Parsers for the lyrics formats exchanged by the providers.
 
 Supported: standard LRC (``[mm:ss.xx]text``), enhanced LRC (nested
-``<mm:ss.xx>word`` timestamps — produced, not parsed), W3C TTML as served by
-lrc.red (word-level ``<span begin=...>`` inside ``<p>`` lines) and netease's
-``tlayered`` karaoke JSON.
+``<mm:ss.xx>word`` timestamps), W3C TTML as served by lrc.red (word-level
+``<span begin=...>`` inside ``<p>`` lines) and netease's ``tlayered``
+karaoke JSON.
 """
 
 from __future__ import annotations
 
 import json
 import logging
+import math
 import re
 from typing import Optional
 from xml.etree import ElementTree
@@ -18,8 +19,10 @@ from .models import Lyrics, LyricsLine, LyricsType, LyricsWord, join_words
 
 log = logging.getLogger(__name__)
 
-_LRC_LINE_RE = re.compile(r"^\[(\d{1,3}):(\d{2}(?:\.\d{1,3})?)\](.*)$")
-_LRC_MULTI_RE = re.compile(r"\[(\d{1,3}):(\d{2}(?:\.\d{1,3})?)\]")
+_PARTIAL_SECONDS = r"[0-5]?\d(?:\.\d{1,3})?"
+_LRC_LINE_RE = re.compile(rf"^\[(\d{{1,3}}):({_PARTIAL_SECONDS})\](.*)$")
+_LRC_MULTI_RE = re.compile(rf"\[(\d{{1,3}}):({_PARTIAL_SECONDS})\]")
+_WORD_STAMP_RE = re.compile(rf"<(\d{{1,3}}):({_PARTIAL_SECONDS})>")
 _META_RE = re.compile(r"^\[[a-zA-Z#]{2,}:.*\]$")
 
 _TTML_NS = "http://www.w3.org/ns/ttml"
@@ -35,8 +38,20 @@ def has_lrc_timestamps(text: str) -> bool:
     return False
 
 
+def has_enhanced_lrc_timestamps(text: str) -> bool:
+    """True when an LRC line carries inline ``<mm:ss.xx>`` word stamps."""
+    for line in text.splitlines():
+        line = line.strip()
+        match = _LRC_LINE_RE.match(line)
+        if match and _WORD_STAMP_RE.search(match.group(3)):
+            return True
+    return False
+
+
 def classify_text(text: str) -> LyricsType:
-    """Classify free-form lyrics text as SYNCED (LRC) or PLAIN."""
+    """Classify free-form lyrics text as WORD, SYNCED (LRC), or PLAIN."""
+    if has_enhanced_lrc_timestamps(text):
+        return LyricsType.WORD
     return LyricsType.SYNCED if has_lrc_timestamps(text) else LyricsType.PLAIN
 
 
@@ -67,32 +82,132 @@ def parse_lrc(text: str) -> list[LyricsLine]:
 
 
 def lyrics_from_lrc(text: str, provider: str) -> Optional[Lyrics]:
-    """Parse LRC text; returns ``None`` when nothing usable is found."""
+    """Parse LRC text; returns ``None`` when nothing usable is found.
+
+    Enhanced LRC (inline ``<mm:ss.xx>`` word stamps) is routed through
+    :func:`parse_enhanced_lrc` so it is classified as ``WORD``.
+    """
+    if has_enhanced_lrc_timestamps(text):
+        return parse_enhanced_lrc(text, provider)
     lines = parse_lrc(text)
     if not lines:
         return None
     return Lyrics(type=LyricsType.SYNCED, provider=provider, lines=lines)
 
 
+def parse_enhanced_lrc(text: str, provider: str) -> Optional[Lyrics]:
+    """Parse enhanced LRC (line timestamps + inline ``<mm:ss.xx>`` words)."""
+    lines: list[LyricsLine] = []
+    any_words = False
+    for raw in text.splitlines():
+        stripped = raw.strip()
+        if not stripped or _META_RE.match(stripped):
+            continue
+        match = _LRC_LINE_RE.match(stripped)
+        if not match:
+            continue
+        line_start = int(match.group(1)) * 60 + float(match.group(2))
+        body = match.group(3)
+        stamps = list(_WORD_STAMP_RE.finditer(body))
+        if not stamps:
+            if body.strip():
+                lines.append(LyricsLine(start=line_start, text=body.strip()))
+            continue
+        words: list[LyricsWord] = []
+        prev_had_space = True
+        first = True
+        for i, stamp in enumerate(stamps):
+            w_start = int(stamp.group(1)) * 60 + float(stamp.group(2))
+            next_pos = stamps[i + 1].start() if i + 1 < len(stamps) else len(body)
+            raw_text = body[stamp.end():next_pos]
+            word_text = raw_text.strip()
+            if word_text:
+                words.append(LyricsWord(
+                    start=w_start,
+                    end=None,
+                    text=word_text,
+                    no_space_before=bool(not first and not prev_had_space),
+                ))
+                first = False
+            if raw_text:
+                prev_had_space = raw_text[-1].isspace()
+        if words:
+            any_words = True
+            lines.append(LyricsLine(
+                start=line_start, text=join_words(words), words=words))
+        elif body.strip():
+            lines.append(LyricsLine(start=line_start, text=body.strip()))
+    if not lines:
+        return None
+    return Lyrics(
+        type=LyricsType.WORD if any_words else LyricsType.SYNCED,
+        provider=provider,
+        lines=lines,
+    )
+
+
+def lyrics_from_text(text: str, provider: str) -> Optional[Lyrics]:
+    """Parse any provider text payload into correctly classified lyrics.
+
+    Timestamped text always goes through the LRC/enhanced-LRC parsers; only
+    genuinely untimed text becomes a single ``PLAIN`` line.
+    """
+    if not isinstance(text, str) or not text.strip():
+        return None
+    if has_enhanced_lrc_timestamps(text):
+        lyrics = parse_enhanced_lrc(text, provider)
+        if lyrics is not None and not lyrics.is_empty():
+            return lyrics
+    if has_lrc_timestamps(text):
+        lyrics = lyrics_from_lrc(text, provider)
+        if lyrics is None or lyrics.is_empty():
+            return None
+        return lyrics
+    return Lyrics(
+        type=LyricsType.PLAIN,
+        provider=provider,
+        lines=[LyricsLine(start=0.0, text=text.strip())],
+    )
+
+
+_PLAIN_TIME_RE = re.compile(r"^(?:\d+(?:\.\d+)?|\.\d+)$")
+_CLOCK_PART_RE = re.compile(r"^\d+(?:\.\d+)?$")
+
+
 def parse_ttml_time(value: Optional[str]) -> Optional[float]:
-    """Parse a TTML time expression: plain seconds ("17.193") or clock format."""
+    """Parse a TTML time expression: plain seconds or ``[hh:]mm:ss[.f]``."""
     if not value:
         return None
     value = value.strip()
-    try:
-        return float(value)
-    except ValueError:
-        pass
-    # Clock format: hh:mm:ss[.ms] or mm:ss[.ms]
+    if _PLAIN_TIME_RE.match(value):
+        try:
+            seconds = float(value)
+        except ValueError:
+            return None
+        return seconds if math.isfinite(seconds) and seconds >= 0 else None
     parts = value.split(":")
+    if len(parts) not in (2, 3):
+        return None
+    if not all(_CLOCK_PART_RE.match(part) for part in parts):
+        return None
+    # Only the seconds component may carry a fractional part.
+    if any("." in part for part in parts[:-1]):
+        return None
     try:
-        numbers = [float(p) for p in parts]
+        numbers = [float(part) for part in parts]
     except ValueError:
         return None
-    seconds = 0.0
-    for n in numbers:
-        seconds = seconds * 60 + n
-    return seconds
+    if any(not math.isfinite(n) or n < 0 for n in numbers):
+        return None
+    if len(parts) == 3:
+        hours, minutes, seconds = numbers
+        if minutes >= 60 or seconds >= 60:
+            return None
+        return hours * 3600 + minutes * 60 + seconds
+    minutes, seconds = numbers
+    if seconds >= 60:
+        return None
+    return minutes * 60 + seconds
 
 
 def _parse_ttml_p(elem: ElementTree.Element) -> Optional[LyricsLine]:
@@ -100,14 +215,30 @@ def _parse_ttml_p(elem: ElementTree.Element) -> Optional[LyricsLine]:
     if start is None:
         return None
     end = parse_ttml_time(elem.get("end"))
+    spans = list(elem.iter(f"{{{_TTML_NS}}}span"))
+    timed_spans = [
+        span for span in spans
+        if parse_ttml_time(span.get("begin")) is not None
+        or parse_ttml_time(span.get("end")) is not None
+    ]
+    if not timed_spans:
+        text = "".join(elem.itertext()).strip()
+        if not text:
+            return None
+        return LyricsLine(start=start, end=end, text=text)
+
     words: list[LyricsWord] = []
     prev: Optional[ElementTree.Element] = None
-    for span in elem.iter(f"{{{_TTML_NS}}}span"):
+    last_word_start = start
+    for span in spans:
         text = "".join(span.itertext()).strip()
         if not text:
             continue
         w_start = parse_ttml_time(span.get("begin"))
         w_end = parse_ttml_time(span.get("end"))
+        has_timing = w_start is not None or w_end is not None
+        word_start = w_start if w_start is not None else (
+            last_word_start if has_timing else start)
         # lrc.red sometimes splits one word into adjacent <span> fragments
         # with no whitespace between them (e.g. "chem" + "i" + "cals" for
         # "chemicals"); only a whitespace text node between spans marks a
@@ -116,11 +247,12 @@ def _parse_ttml_p(elem: ElementTree.Element) -> Optional[LyricsLine]:
         # glue them back together without re-introducing spaces.
         glued = prev is not None and bool(words) and not (prev.tail or "")
         words.append(LyricsWord(
-            start=w_start if w_start is not None else start,
+            start=word_start,
             end=w_end,
             text=text,
             no_space_before=glued,
         ))
+        last_word_start = word_start
         prev = span
     if words:
         return LyricsLine(start=start, end=end, text=join_words(words),
@@ -135,7 +267,7 @@ def parse_ttml(xml_text: str, provider: str = "ttml") -> Optional[Lyrics]:
     """Parse lrc.red TTML into :class:`Lyrics`.
 
     Word-level ``<span>`` timing yields ``LyricsType.WORD``; documents with
-    only ``<p>`` line timing yield ``LyricsType.SYNCED``.
+    only ``<p>`` line timing (or untimed styling spans) yield ``SYNCED``.
     """
     try:
         root = ElementTree.fromstring(xml_text)
@@ -169,6 +301,9 @@ def parse_tlayered(payload: object) -> Optional[Lyrics]:
 
     The payload is a JSON array of ``{"txt": "...", "ss": {"start": ms,
     "dur": ms}}`` entries; ``\\n`` inside ``txt`` marks line boundaries.
+    Whitespace in ``txt`` is preserved semantically: adjacent entries with no
+    intervening whitespace are glued (CJK / split words), while explicit
+    spaces keep their word boundary.
     """
     if isinstance(payload, str):
         try:
@@ -183,20 +318,26 @@ def parse_tlayered(payload: object) -> Optional[Lyrics]:
     lines: list[LyricsLine] = []
     words: list[LyricsWord] = []
     line_start: Optional[float] = None
+    first_in_line = True
+    pending_space = False
 
     def close_line(end: Optional[float]) -> None:
-        nonlocal words, line_start
+        nonlocal words, line_start, first_in_line, pending_space
         if words:
-            text = " ".join(w.text for w in words)
+            text = join_words(words)
             lines.append(LyricsLine(start=line_start or 0.0, end=end,
                                     text=text, words=words))
         words = []
         line_start = None
+        first_in_line = True
+        pending_space = False
 
     for entry in data:
         if not isinstance(entry, dict):
             continue
         txt = entry.get("txt") or ""
+        if not isinstance(txt, str):
+            continue
         ss = entry.get("ss") or {}
         try:
             start_ms = float(ss.get("start", 0) or 0)
@@ -204,17 +345,34 @@ def parse_tlayered(payload: object) -> Optional[Lyrics]:
         except (TypeError, ValueError):
             continue
         start = start_ms / 1000.0
-        end = start + (dur_ms / 1000.0 if dur_ms else 0.0) or None
-        if line_start is None:
-            line_start = start
+        end = (start + dur_ms / 1000.0
+               if dur_ms and dur_ms > 0 else None)
         chunks = txt.split("\n")
         for i, chunk in enumerate(chunks):
             if i > 0:
                 close_line(start)
+            if not chunk:
+                continue
+            stripped = chunk.strip()
+            if not stripped:
+                pending_space = True
+                continue
+            cleaned = re.sub(r"\s+", " ", stripped)
+            leading_space = chunk[:1].isspace()
+            trailing_space = chunk[-1:].isspace()
+            if line_start is None:
                 line_start = start
-            cleaned = chunk.strip()
-            if cleaned:
-                words.append(LyricsWord(start=start, end=end or None, text=cleaned))
+            has_space_before = (not first_in_line
+                                and (pending_space or leading_space))
+            words.append(LyricsWord(
+                start=start,
+                end=end,
+                text=cleaned,
+                no_space_before=bool(not first_in_line
+                                     and not has_space_before),
+            ))
+            first_in_line = False
+            pending_space = trailing_space
     close_line(None)
     if not lines:
         return None

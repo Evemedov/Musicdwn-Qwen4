@@ -13,13 +13,12 @@ from __future__ import annotations
 
 import logging
 from typing import Any, Optional
-from urllib.parse import quote_plus
 
 from .. import __version__
 from ..normalize import token_similarity
 from .base import Provider, ProviderUnavailable
-from .models import Lyrics, LyricsLine, TrackMatch
-from .parsing import classify_text, lyrics_from_lrc
+from .models import Lyrics, TrackMatch
+from .parsing import lyrics_from_text
 
 log = logging.getLogger(__name__)
 
@@ -45,7 +44,7 @@ class LrcLibProvider(Provider):
 
     def search(self, title: str, artist: str,
                album: Optional[str], duration: Optional[float]) -> list[TrackMatch]:
-        query = quote_plus(f"{title} {artist}".strip())
+        query = f"{title} {artist}".strip()
         data = self.get_json(f"{self.base_url}/api/v2/search", params={"q": query})
         if not isinstance(data, list):
             return []
@@ -85,14 +84,12 @@ class LrcLibProvider(Provider):
         # Prefer line-synced LRC, then plain text.
         synced = data.get("syncedLyrics")
         if isinstance(synced, str) and synced.strip():
-            lyrics = lyrics_from_lrc(synced, self.name)
+            lyrics = lyrics_from_text(synced, self.name)
             if lyrics is not None and not lyrics.is_empty():
                 return lyrics
         plain = data.get("plainLyrics")
         if isinstance(plain, str) and plain.strip():
-            return Lyrics(
-                type=classify_text(plain),
-                provider=self.name,
-                lines=[LyricsLine(start=0.0, text=plain.strip())],
-            )
+            lyrics = lyrics_from_text(plain, self.name)
+            if lyrics is not None and not lyrics.is_empty():
+                return lyrics
         return None

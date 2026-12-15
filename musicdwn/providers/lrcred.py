@@ -17,13 +17,12 @@ from __future__ import annotations
 
 import logging
 from typing import Any, Optional
-from urllib.parse import quote_plus
 
 from .. import __version__
 from ..normalize import token_similarity
 from .base import Provider, ProviderUnavailable
 from .models import Lyrics, TrackMatch
-from .parsing import lyrics_from_lrc, parse_ttml
+from .parsing import lyrics_from_text, parse_ttml
 
 log = logging.getLogger(__name__)
 
@@ -54,7 +53,7 @@ class LrcRedProvider(Provider):
 
     def search(self, title: str, artist: str,
                album: Optional[str], duration: Optional[float]) -> list[TrackMatch]:
-        query = quote_plus(f"{title} {artist}".strip())
+        query = f"{title} {artist}".strip()
         data = self.get_json(f"{self.base_url}/search.json", params={"q": query})
         hits = (data or {}).get("hits") or []
         matches: list[TrackMatch] = []
@@ -88,11 +87,11 @@ class LrcRedProvider(Provider):
         try:
             data = self.get_json(f"{self.base_url}/s/{isrc}.json")
         except Exception as exc:
+            # Transient failures are not cached; a later attempt can retry.
             log.debug("lrcred: track fetch failed for %s: %s", isrc, exc)
-            self._track_cache[isrc] = {}
             return None
-        if not isinstance(data, dict):
-            data = {}
+        if not isinstance(data, dict) or not data:
+            return None
         self._track_cache[isrc] = data
         return data
 
@@ -121,7 +120,7 @@ class LrcRedProvider(Provider):
         except Exception:
             lrc_text = ""
         if lrc_text:
-            lyrics = lyrics_from_lrc(lrc_text, self.name)
+            lyrics = lyrics_from_text(lrc_text, self.name)
             if lyrics is not None and not lyrics.is_empty():
                 return lyrics
         return None
