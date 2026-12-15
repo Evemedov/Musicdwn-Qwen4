@@ -3,7 +3,7 @@
 - **Date:** 2026-12-15
 - **Scope:** `SPEC.md`, `musicdwn.py`, and the `musicdwn/` package
 - **Status:** review complete; fixes implemented on `dev` (see Implementation status below)
-- **Test note:** The original findings below are from static review (except item 1, verified against the live lrclib and lrc.red APIs). `pytest` was installed in `.venv` for the implementation and the full offline suite passes (`151 passed, 1 skipped`).
+- **Test note:** The original findings below are from static review (except item 1, verified against the live lrclib and lrc.red APIs). `pytest` was installed in `.venv` for the implementation and the full offline suite passes (`152 passed, 1 skipped`).
 
 ---
 

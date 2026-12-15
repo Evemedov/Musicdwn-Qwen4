@@ -1,8 +1,8 @@
 """Kugou metadata-based lyrics provider (best effort).
 
-Searches song metadata via the mobilecdn search API, then looks up LRC lyrics
-by song hash.  Kugou rotates its anti-bot measures frequently, so every step
-is wrapped and the provider degrades gracefully when endpoints change.
+Searches song metadata via Kugou's mobile HTTPS search API, then looks up LRC
+lyrics by song hash.  Kugou rotates its anti-bot measures frequently, so every
+step is wrapped and the provider degrades gracefully when endpoints change.
 """
 
 from __future__ import annotations
@@ -40,7 +40,7 @@ class KugouProvider(Provider):
             "pagesize": "5",
         }
         data = self.get_json(
-            "https://mobilecdn.kugou.com/api/v3/search/song",
+            "https://mobiles.kugou.com/api/v3/search/song",
             params=params, headers=_HEADERS)
         info = ((data or {}).get("data") or {}).get("info") or []
         matches: list[TrackMatch] = []

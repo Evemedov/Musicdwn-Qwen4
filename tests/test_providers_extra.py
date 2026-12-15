@@ -190,6 +190,19 @@ class TestKugou:
         provider.search("Song", "Artist", None, None)
         assert seen[0].url.scheme == "https"
 
+    def test_search_uses_valid_https_hostname(self):
+        provider = KugouProvider({})
+        seen = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            seen.append(request)
+            return httpx.Response(200, json={"data": {"info": []}})
+
+        _mock_client(provider, handler)
+        provider.search("Song", "Artist", None, None)
+        assert seen[0].url.scheme == "https"
+        assert seen[0].url.host == "mobiles.kugou.com"
+
 
 class TestSpotify:
     def test_relevance_filters_embedded_track_id(self):
