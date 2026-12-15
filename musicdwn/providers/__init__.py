@@ -85,28 +85,45 @@ def build_providers(provider_order: list[str],
 def find_lyrics(title: str, artist: str,
                 album: Optional[str], duration: Optional[float],
                 providers: list[Provider],
-                tolerance: float = 10.0) -> Optional[Lyrics]:
+                tolerance: float = 10.0,
+                source_id: Optional[str] = None) -> Optional[Lyrics]:
     """Search all providers with strict type priority.
 
     For each type in ``WORD → SYNCED → PLAIN`` every provider is tried in
     order; the first provider that yields lyrics of the currently-sought type
     wins and the search stops.  A provider returning a *worse* type than the
     one being sought is ignored at this level (types are never mixed).
+
+    When ``source_id`` is the media id of the downloaded track (e.g. a
+    YouTube video id), providers that support it resolve lyrics directly from
+    that id instead of searching by title/artist.
     """
     cache: dict[tuple[str, str], Optional[Lyrics]] = {}
+    matches_by_provider: dict[int, Optional[list[TrackMatch]]] = {}
 
     for wanted in (LyricsType.WORD, LyricsType.SYNCED, LyricsType.PLAIN):
         log.debug("seeking %s lyrics for %r", wanted.label, title)
         for provider in providers:
-            try:
-                matches = provider.search(title, artist, album, duration)
-            except ProviderUnavailable as exc:
-                log.debug("provider %s unavailable: %s", provider.name, exc)
-                continue
-            except Exception as exc:
-                log.warning("provider %s search failed: %s — skipped",
-                            provider.name, exc)
-                continue
+            key = id(provider)
+            if key not in matches_by_provider:
+                try:
+                    matches = None
+                    if source_id:
+                        matches = provider.search_for_source(
+                            source_id, title, artist, album, duration)
+                    if matches is None:
+                        matches = provider.search(title, artist, album, duration)
+                except ProviderUnavailable as exc:
+                    log.debug("provider %s unavailable: %s", provider.name, exc)
+                    matches_by_provider[key] = []
+                    continue
+                except Exception as exc:
+                    log.warning("provider %s search failed: %s — skipped",
+                                provider.name, exc)
+                    matches_by_provider[key] = []
+                    continue
+                matches_by_provider[key] = matches
+            matches = matches_by_provider.get(key) or []
             if not matches:
                 continue
             # Duration-based disambiguation within tolerance, then rank.

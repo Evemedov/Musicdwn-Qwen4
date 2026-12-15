@@ -53,6 +53,18 @@ def _summary_line(index: int, total: int, track: TrackDownload,
     return f"[{index}/{total}] {name} | {lyrics_info} | {target}"
 
 
+def _youtube_source_id(info: dict) -> Optional[str]:
+    """Return the YouTube video id of a downloaded entry, if applicable."""
+    video_id = info.get("id")
+    if not isinstance(video_id, str) or not video_id:
+        return None
+    extractor = str(info.get("extractor_key") or info.get("ie_key") or "").lower()
+    url = str(info.get("webpage_url") or info.get("original_url") or "")
+    if extractor.startswith("youtube") or "youtube.com" in url or "youtu.be" in url:
+        return video_id
+    return None
+
+
 @app.callback()
 def _root() -> None:
     """musicdwn — YouTube Music downloader with lyrics embedding."""
@@ -181,7 +193,8 @@ def download_command(
                       meta["title"], meta["artist"], norm.title, norm.artist)
             lyrics = find_lyrics(
                 norm.title, norm.artist, meta["album"], meta["duration"],
-                providers, tolerance=cfg.duration_tolerance)
+                providers, tolerance=cfg.duration_tolerance,
+                source_id=_youtube_source_id(track.info))
             if lyrics is None:
                 n_no_lyrics += 1
                 typer.secho(_summary_line(

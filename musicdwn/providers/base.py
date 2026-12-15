@@ -144,6 +144,16 @@ class Provider:
         """Search for candidate tracks matching the cleaned metadata."""
         raise NotImplementedError
 
+    def search_for_source(self, source_id: str, title: str, artist: str,
+                          album: Optional[str], duration: Optional[float]
+                          ) -> Optional[list[TrackMatch]]:
+        """Build candidates from a known source media id (e.g. a YouTube
+        video id), bypassing a metadata search when the provider can use it.
+
+        Return ``None`` to fall back to :meth:`search`.
+        """
+        return None
+
     def fetch_lyrics(self, match: TrackMatch) -> Optional[Lyrics]:
         """Fetch lyrics for a match; ``None`` when unavailable."""
         raise NotImplementedError

@@ -1,8 +1,11 @@
 """YouTube Music lyrics provider (optional ``ytmusicapi`` dependency).
 
-Uses :mod:`ytmusicapi` when installed to search YouTube Music and fetch the
-lyrics/animation track provides.  When the library is missing or the request
-fails the provider is skipped gracefully.
+When the downloaded track comes from YouTube Music, its source video id is
+already known; the provider resolves lyrics directly from it
+(``get_watch_playlist(videoId)`` → lyrics browse id → ``get_lyrics``) instead
+of searching by title/artist again.  Searching remains as a fallback when no
+source id is available.  When the library is missing or the request fails the
+provider is skipped gracefully.
 """
 
 from __future__ import annotations
@@ -81,10 +84,36 @@ class YtMusicProvider(Provider):
             ))
         return matches
 
+    def search_for_source(self, source_id: str, title: str, artist: str,
+                          album: Optional[str], duration: Optional[float]
+                          ) -> Optional[list[TrackMatch]]:
+        """Use the known source video id directly — no metadata search."""
+        self._library()
+        return [TrackMatch(
+            provider=self.name,
+            external_id=source_id,
+            title=title,
+            artist=artist,
+            album=album,
+            duration=duration,
+            score=1.0,
+        )]
+
     def fetch_lyrics(self, match: TrackMatch) -> Optional[Lyrics]:
         yt = self._library()
         try:
-            data = yt.get_lyrics(match.external_id)
+            browse_id = match.external_id
+            # get_lyrics expects the lyrics browse id (MPLYt...), obtained
+            # from the watch playlist for a video id.
+            if not browse_id.startswith("MPLYt"):
+                watch = yt.get_watch_playlist(videoId=browse_id, limit=1)
+                browse_id = (watch or {}).get("lyrics") if isinstance(
+                    watch, dict) else None
+            if not browse_id:
+                log.debug("ytmusic: no lyrics browse id for %s",
+                          match.external_id)
+                return None
+            data = yt.get_lyrics(browse_id)
         except Exception as exc:
             log.debug("ytmusic: get_lyrics failed for %s: %s",
                       match.external_id, exc)

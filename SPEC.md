@@ -130,7 +130,7 @@ lrclib → kugou → netease` (config `providers.order`, `--provider` flags, or
 | jellyfin   | REST API, `X-Emby-Token`                                         | needs url+token |
 | plex       | REST with `X-Plex-Token`                                         | needs url+token |
 | spotify    | `open.spotify.com` web scraping                                  | **experimental, isolated, best-effort** |
-| ytmusic    | `ytmusicapi`                                                     | |
+| ytmusic    | `ytmusicapi` — resolves the known source video id directly (`get_watch_playlist` → `get_lyrics`) | search by title/artist only as fallback when no source id is available |
 | lrcred    | `lrc.red` — TTML **word-level** sync                             | custom contact User-Agent required; ISRC-based |
 | lrclib     | v2 API (`/api/v2/search`, `/api/get/<id>`)                       | plain + LRC |
 | kugou      | search API                                                       | often returns empty candidates |
