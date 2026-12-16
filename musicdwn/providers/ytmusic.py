@@ -14,9 +14,9 @@ import logging
 from typing import Any, Optional
 
 from ..normalize import token_similarity
-from .base import Provider, ProviderUnavailable
-from .models import Lyrics, LyricsLine, LyricsType, TrackMatch
-from .parsing import classify_text, lyrics_from_lrc
+from .base import Provider, ProviderError, ProviderUnavailable
+from .models import Lyrics, TrackMatch
+from .parsing import lyrics_from_text
 
 log = logging.getLogger(__name__)
 
@@ -44,7 +44,9 @@ class YtMusicProvider(Provider):
                album: Optional[str], duration: Optional[float]) -> list[TrackMatch]:
         yt = self._library()
         try:
-            results = yt.search(f"{title} {artist}".strip(), limit=5)
+            results = self.call(yt.search, f"{title} {artist}".strip(), limit=5)
+        except ProviderError as exc:
+            raise ProviderUnavailable(f"ytmusic: search failed: {exc}") from exc
         except Exception as exc:
             raise ProviderUnavailable(f"ytmusic: search failed: {exc}") from exc
         matches: list[TrackMatch] = []
@@ -102,18 +104,19 @@ class YtMusicProvider(Provider):
     def fetch_lyrics(self, match: TrackMatch) -> Optional[Lyrics]:
         yt = self._library()
         try:
-            browse_id = match.external_id
+            browse_id = str(match.external_id)
             # get_lyrics expects the lyrics browse id (MPLYt...), obtained
             # from the watch playlist for a video id.
             if not browse_id.startswith("MPLYt"):
-                watch = yt.get_watch_playlist(videoId=browse_id, limit=1)
+                watch = self.call(yt.get_watch_playlist,
+                                  videoId=browse_id, limit=1)
                 browse_id = (watch or {}).get("lyrics") if isinstance(
                     watch, dict) else None
             if not browse_id:
                 log.debug("ytmusic: no lyrics browse id for %s",
                           match.external_id)
                 return None
-            data = yt.get_lyrics(browse_id)
+            data = self.call(yt.get_lyrics, browse_id)
         except Exception as exc:
             log.debug("ytmusic: get_lyrics failed for %s: %s",
                       match.external_id, exc)
@@ -124,11 +127,4 @@ class YtMusicProvider(Provider):
         if not isinstance(text, str) or not text.strip():
             return None
         text = text.strip()
-        lyrics = lyrics_from_lrc(text, self.name)
-        if lyrics is not None:
-            return lyrics
-        return Lyrics(
-            type=classify_text(text),
-            provider=self.name,
-            lines=[LyricsLine(start=0.0, text=text)],
-        )
+        return lyrics_from_text(text, self.name)

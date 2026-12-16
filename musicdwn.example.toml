@@ -27,43 +27,18 @@ embed_mode = "metadata"
 log_level = "WARNING"
 
 # Duration mismatch tolerance (seconds) for disambiguating candidate matches.
+# Must be finite and non-negative.
 duration_tolerance = 10
 
 [providers]
 # Provider order per lyrics type; the first provider yielding the sought type
 # wins.  Types are sought strictly: word-synced → line-synced → plain.
+# Unknown provider names are configuration errors; duplicates are ignored.
+# `spotify` is experimental and opt-in only (not in the default order).
 order = [
-  "subsonic",
-  "jellyfin",
-  "plex",
-  "spotify",
   "ytmusic",
   "lrcred",
   "lrclib",
   "kugou",
   "netease",
 ]
-
-# --- Media server credentials (optional) ---------------------------------
-# Values may also come from environment variables (shown in comments); env
-# variables take precedence over this file.  No secrets are hardcoded.
-
-[subsonic]
-# url = "https://audio.example.org"
-# username = "user"          # SUBSONIC_USERNAME
-# password = "secret"        # SUBSONIC_PASSWORD
-url = ""
-username = ""
-password = ""
-
-[jellyfin]
-# url = "https://jellyfin.example.org"
-# token = "xxxxxxxxxxxx"     # JELLYFIN_TOKEN
-url = ""
-token = ""
-
-[plex]
-# url = "http://localhost:32400"
-# token = "xxxxxxxxxxxx"     # PLEX_TOKEN
-url = ""
-token = ""

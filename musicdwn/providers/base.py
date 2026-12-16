@@ -9,9 +9,13 @@ catches) and are skipped — they never crash the run.
 from __future__ import annotations
 
 import logging
+import queue
 import random
+import threading
 import time
-from typing import Any, Optional
+from typing import Any, Callable, Optional, TypeVar
+
+T = TypeVar("T")
 
 import httpx
 
@@ -52,6 +56,8 @@ class Provider:
         self.settings: dict[str, Any] = dict(settings or {})
         self._client: Optional[httpx.Client] = None
         self._last_request: float = 0.0
+        #: Successful lyrics fetched by this provider instance (run scope).
+        self._lyrics_cache: dict[tuple[str, str], Lyrics] = {}
 
     # ------------------------------------------------------------------ #
     # Lifecycle
@@ -137,6 +143,65 @@ class Provider:
         return response.json()
 
     # ------------------------------------------------------------------ #
+    # Non-HTTP provider calls (throttle + retry + timeout)
+    # ------------------------------------------------------------------ #
+    def _call_with_timeout(self, func: Callable[..., T], args: tuple[Any, ...],
+                           kwargs: dict[str, Any], timeout: float) -> T:
+        if timeout is None or timeout <= 0:
+            return func(*args, **kwargs)
+        result_queue: "queue.Queue[tuple[bool, Any]]" = queue.Queue(maxsize=1)
+
+        def target() -> None:
+            try:
+                result_queue.put((True, func(*args, **kwargs)))
+            except BaseException as exc:  # noqa: BLE001 - forwarded to caller
+                result_queue.put((False, exc))
+
+        thread = threading.Thread(target=target, daemon=True,
+                                  name=f"musicdwn-{self.name}-call")
+        thread.start()
+        try:
+            ok, value = result_queue.get(timeout=timeout)
+        except queue.Empty:
+            raise ProviderError(
+                f"{self.name}: call timed out after {timeout:g}s") from None
+        if ok:
+            return value
+        raise value
+
+    def call(self, func: Callable[..., T], *args: Any,
+             retries: Optional[int] = None,
+             timeout: Optional[float] = None,
+             **kwargs: Any) -> T:
+        """Run a non-HTTP provider call with throttle, timeouts and backoff.
+
+        Used by SDK-backed providers (e.g. ``ytmusicapi``) so they share the
+        same rate limiting, retry/backoff and timeout policy as HTTP
+        providers.  Raises :class:`ProviderError` when all attempts fail.
+        """
+        attempts = (self.max_retries if retries is None else retries) + 1
+        call_timeout = self.timeout if timeout is None else timeout
+        last_error: Optional[Exception] = None
+        for attempt in range(attempts):
+            self._throttle()
+            try:
+                return self._call_with_timeout(
+                    func, args, kwargs, call_timeout)
+            except Exception as exc:
+                last_error = exc
+            if attempt + 1 < attempts:
+                delay = self.backoff_base * (2 ** attempt)
+                delay += random.uniform(0, 0.25 * delay)
+                log.debug(
+                    "%s: retrying %s in %.1fs (%s)",
+                    self.name, getattr(func, "__name__", "call"), delay,
+                    last_error,
+                )
+                time.sleep(delay)
+        raise ProviderError(
+            f"{self.name}: call failed after {attempts} attempts: {last_error}")
+
+    # ------------------------------------------------------------------ #
     # Provider interface
     # ------------------------------------------------------------------ #
     def search(self, title: str, artist: str,
@@ -164,7 +229,12 @@ class Provider:
     @staticmethod
     def duration_ok(match_duration: Optional[float], track_duration: Optional[float],
                     tolerance: float) -> bool:
-        """Duration-based disambiguation within a small tolerance."""
+        """Duration-based disambiguation within a small tolerance.
+
+        A candidate whose duration is unknown cannot be rejected on duration
+        alone; relevance thresholds in the search layer guard against
+        unrelated matches.
+        """
         if match_duration is None or track_duration is None:
             return True
         return abs(match_duration - track_duration) <= tolerance

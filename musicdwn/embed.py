@@ -2,30 +2,37 @@
 
 Tag scheme
 ----------
+All lyric types share a single ``LYRICS`` tag; the payload itself
+distinguishes the type (enhanced LRC with word timestamps for word-synced,
+timestamped LRC for line-synced, raw text for plain):
+
 =================  ==========================  ===============================
-type               opus/ogg (Vorbis comment)   mp3 (ID3)
+container          tag                         notes
 =================  ==========================  ===============================
-plain              ``LYRICS``                  ``USLT``
-line-synced        ``SYNCEDLYRICS`` (LRC)      ``USLT`` (desc SYNCEDLYRICS)
-word-synced        ``LYRICS_WORD`` (custom,    ``TXXX:LYRICS_WORD`` (custom,
-                   enhanced LRC with nested    enhanced LRC with nested
-                   word timestamps)            word timestamps)
+opus/ogg (Vorbis)  ``LYRICS``                  Vorbis comment
+mp3 (ID3)          ``USLT`` (plain/synced) or  desc ``LYRICS`` / ``LYRICS``
+                   ``TXXX:LYRICS`` (word)
+m4a (iTunes)       ``----:com.apple.iTunes:LYRICS`` freeform atom (UTF-8)
 =================  ==========================  ===============================
 
-m4a files carry the same three names as ``----:com.apple.iTunes:<NAME>``
-freeform atoms (written via mutagen, so the file is never corrupted).
+Legacy names (``SYNCEDLYRICS``, ``LYRICS_WORD``) from older versions are
+recognised on read-back and removed when a file is re-embedded.
+
 ``sidecar`` mode writes ``.lrc`` (synced/word) or ``.txt`` (plain) next to
 the audio file without touching tags.
 
-After writing, every file is re-opened and read back (mutagen, plus ffprobe
-for container integrity) before the run is considered successful.
+After writing, every file is re-opened and read back (mutagen for tags,
+sidecar content check, plus ffprobe for container integrity) before the run
+is considered successful.
 """
 
 from __future__ import annotations
 
 import logging
+import os
 import shutil
 import subprocess
+import tempfile
 from pathlib import Path
 from typing import Optional
 
@@ -46,6 +53,10 @@ _LEGACY_TAG_SYNCED = "SYNCEDLYRICS"
 _OGG_EXTS = {".opus", ".ogg", ".oga"}
 _MP4_EXTS = {".m4a", ".mp4", ".aac", ".m4b"}
 _MP3_EXTS = {".mp3"}
+
+#: Extended attribute marking a sidecar written by musicdwn (used so an
+#: unrelated .txt file next to the audio is not mistaken for lyrics).
+_SIDECAR_XATTR = "user.musicdwn.sidecar"
 
 
 class EmbedError(RuntimeError):
@@ -171,15 +182,64 @@ def _writer_for(path: Path):
 # ---------------------------------------------------------------------- #
 # Sidecar writer
 # ---------------------------------------------------------------------- #
+def _is_marked_sidecar(path: Path) -> bool:
+    try:
+        return os.getxattr(path, _SIDECAR_XATTR) == b"1"
+    except OSError:
+        return False
+
+
+def _mark_sidecar(path: Path) -> None:
+    try:
+        os.setxattr(path, _SIDECAR_XATTR, b"1")
+    except OSError as exc:  # pragma: no cover - filesystem dependent
+        log.debug("cannot mark sidecar %s: %s", path, exc)
+
+
 def _embed_sidecar(path: Path, lyrics: Lyrics) -> Path:
     if lyrics.type == LyricsType.PLAIN:
         out = path.with_suffix(".txt")
-        out.write_text(lyrics.to_plain(), encoding="utf-8")
+        opposite = path.with_suffix(".lrc")
     else:
         out = path.with_suffix(".lrc")
-        out.write_text(lyrics.to_lrc(), encoding="utf-8")
+        opposite = path.with_suffix(".txt")
+    content = _render(lyrics)
+    if not content.strip():
+        raise EmbedError(f"refusing to write empty sidecar lyrics: {out}")
+    tmp_name: Optional[str] = None
+    try:
+        fd, tmp_name = tempfile.mkstemp(
+            dir=out.parent, prefix=f".{out.name}.", suffix=".tmp")
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(content)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp_name, out)
+        tmp_name = None
+        _mark_sidecar(out)
+        if opposite.exists():
+            opposite.unlink()
+    except OSError as exc:
+        raise EmbedError(f"cannot write sidecar lyrics to {out}: {exc}") from exc
+    finally:
+        if tmp_name is not None:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
     log.debug("sidecar lyrics written to %s", out)
     return out
+
+
+def _verify_sidecar(path: Path, expected: str) -> None:
+    try:
+        actual = path.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise EmbedError(f"cannot read sidecar lyrics {path}: {exc}") from exc
+    if not actual.strip():
+        raise EmbedError(f"sidecar lyrics read-back empty for {path}")
+    if actual != expected:
+        raise EmbedError(f"sidecar lyrics read-back mismatch for {path}")
 
 
 # ---------------------------------------------------------------------- #
@@ -188,7 +248,11 @@ def _embed_sidecar(path: Path, lyrics: Lyrics) -> Path:
 def embed_lyrics(path: Path, lyrics: Lyrics, mode: str = "metadata") -> Optional[Path]:
     """Embed ``lyrics`` into ``path``; returns the sidecar path in sidecar mode."""
     if mode == "sidecar":
-        return _embed_sidecar(path, lyrics)
+        expected = _render(lyrics)
+        out = _embed_sidecar(path, lyrics)
+        _verify_sidecar(out, expected)
+        _ffprobe_check(path)
+        return out
     writer = _writer_for(path)
     writer(path, lyrics)
     verify(path)
@@ -199,6 +263,9 @@ def has_lyrics(path: Path) -> bool:
     """Whether ``path`` (or its sidecar) already carries musicdwn lyrics.
 
     Never raises — unreadable/broken files simply report ``False``.
+    Sidecars are validated more strictly: an ``.lrc`` must parse as real
+    timestamped LRC, and a ``.txt`` must be non-empty and carry the
+    musicdwn sidecar marker (so an unrelated text file is not counted).
     """
     try:
         if path.suffix.lower() in _MP3_EXTS | _OGG_EXTS | _MP4_EXTS:
@@ -207,9 +274,22 @@ def has_lyrics(path: Path) -> bool:
     except Exception:
         pass
     # Sidecar files count regardless of the current embed mode.
-    for suffix in (".lrc", ".txt"):
-        if path.with_suffix(suffix).exists():
-            return True
+    lrc = path.with_suffix(".lrc")
+    if lrc.is_file():
+        try:
+            from .providers.parsing import parse_lrc
+            text = lrc.read_text(encoding="utf-8")
+            if text.strip() and parse_lrc(text):
+                return True
+        except Exception:
+            pass
+    txt = path.with_suffix(".txt")
+    if txt.is_file() and _is_marked_sidecar(txt):
+        try:
+            if txt.read_text(encoding="utf-8").strip():
+                return True
+        except Exception:
+            pass
     return False
 
 

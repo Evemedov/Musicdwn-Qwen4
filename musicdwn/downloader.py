@@ -23,7 +23,9 @@ always one mutagen can read (``.opus`` / ``.m4a`` / ``.mp3``), never ``.webm``.
 from __future__ import annotations
 
 import logging
+import os
 import shutil
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Optional
@@ -111,6 +113,75 @@ def _archive_id(entry: dict[str, Any]) -> Optional[str]:
     return f"{str(ie_key).lower()} {video_id}"
 
 
+def _stale_archive_ids(ydl: yt_dlp.YoutubeDL, entries: list[Optional[dict[str, Any]]],
+                       archive_ids: set[str], cfg: Config) -> set[str]:
+    """Archive IDs whose expected output file no longer exists on disk."""
+    stale: set[str] = set()
+    for entry in entries:
+        if entry is None:
+            continue
+        archive_id = _archive_id(entry)
+        if (archive_id is not None and archive_id in archive_ids
+                and _expected_path(ydl, entry, cfg) is None):
+            stale.add(archive_id)
+    return stale
+
+
+def _remove_archive_ids(path: Path, ids: set[str]) -> bool:
+    """Atomically rewrite the download archive without ``ids``."""
+    if not ids:
+        return True
+    try:
+        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError as exc:
+        log.warning("cannot read download archive %s: %s", path, exc)
+        return False
+    kept = [line for line in lines if line.strip() not in ids]
+    if len(kept) == len(lines):
+        return True
+
+    tmp_name: Optional[str] = None
+    try:
+        fd, tmp_name = tempfile.mkstemp(
+            dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            if kept:
+                fh.write("\n".join(kept) + "\n")
+            fh.flush()
+            os.fsync(fh.fileno())
+        try:
+            shutil.copystat(path, tmp_name)
+        except OSError:  # pragma: no cover - permissions are best effort
+            pass
+        os.replace(tmp_name, path)
+        tmp_name = None
+        return True
+    except OSError as exc:
+        log.warning("cannot update download archive %s: %s", path, exc)
+        return False
+    finally:
+        if tmp_name is not None:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+
+
+def _forget_archive_ids(ydl: yt_dlp.YoutubeDL, ids: set[str]) -> None:
+    """Drop ``ids`` from yt-dlp's in-memory archive so they are re-downloaded."""
+    archive = getattr(ydl, "archive", None)
+    if archive is None:
+        return
+    try:
+        archive.difference_update(ids)
+    except AttributeError:  # pragma: no cover - future yt-dlp archive types
+        for archive_id in ids:
+            try:
+                archive.discard(archive_id)
+            except Exception:
+                pass
+
+
 def _expected_path(ydl: yt_dlp.YoutubeDL, entry: dict[str, Any],
                    cfg: Config) -> Optional[Path]:
     """Locate the on-disk file for an entry without downloading it.
@@ -174,9 +245,12 @@ def download(cfg: Config, url: str, force: bool = False
     failed (bad URL, network outage, ...).  Individual entry failures are
     reported through :attr:`TrackDownload.status` instead.
     """
-    cfg.output_dir.mkdir(parents=True, exist_ok=True)
-    archive_ids: set[str] = set() if force else _load_archive_ids(cfg.archive_path)
     try:
+        try:
+            cfg.output_dir.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            return [], f"cannot create output directory {cfg.output_dir}: {exc}"
+        archive_ids: set[str] = set() if force else _load_archive_ids(cfg.archive_path)
         # Metadata pass: no archive, so every entry (even archived ones) is
         # visible with full metadata for the per-track summary.
         with yt_dlp.YoutubeDL(build_opts(cfg, use_archive=False)) as meta_ydl, \
@@ -188,6 +262,19 @@ def download(cfg: Config, url: str, force: bool = False
                 entries = list(data.get("entries") or [])
             else:
                 entries = [data]
+
+            if not force and archive_ids:
+                stale = _stale_archive_ids(meta_ydl, entries, archive_ids, cfg)
+                if stale:
+                    log.warning(
+                        "download archive references missing file(s); "
+                        "re-downloading: %s", ", ".join(sorted(stale)))
+                    _remove_archive_ids(cfg.archive_path, stale)
+                    archive_ids.difference_update(stale)
+                    # The download instance preloaded the archive in its
+                    # constructor; forget stale ids even if the file rewrite
+                    # failed so this run still re-downloads them.
+                    _forget_archive_ids(dl_ydl, stale)
 
             results: list[TrackDownload] = []
             for entry in entries:
