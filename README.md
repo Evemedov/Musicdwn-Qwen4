@@ -8,7 +8,8 @@ and embed **synchronized lyrics** fetched from multiple lyrics providers.
 - Strict lyrics-type priority: **word-synced → line-synced (LRC) → plain**
 - Embedding into audio tags or sidecar `.lrc`/`.txt` files
 - Full metadata: title/artist/album/date + embedded cover art + source link
-- Idempotent downloads (yt-dlp download archive, `--force` to re-download)
+- Idempotent downloads (yt-dlp download archive, `--force` to re-download);
+  stale archive entries whose files disappeared are re-downloaded automatically
 - Exit codes: 0 = success, 1 = partial (some tracks without lyrics), 2 = error
 
 ## Requirements

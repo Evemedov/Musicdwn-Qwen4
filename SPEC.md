@@ -43,7 +43,10 @@ Python 3.11+ required (`tomllib`). Virtualenv lives at `.venv/`.
 - Optional Netscape `cookies.txt` for age/region-restricted content.
 - **Idempotent downloads** via a yt-dlp download archive
   (`<output_dir>/.musicdwn_archive.txt`). Re-running never re-downloads.
-  `--force` bypasses the archive.
+  `--force` bypasses the archive. If an archive entry no longer has its
+  expected output file (deleted/moved/interrupted run), it is treated as
+  stale: the line is removed atomically and the track is re-downloaded in the
+  same run.
 - Playlists are processed **sequentially**; a per-track failure (removed
   video, extraction error) is reported and the run **continues** with the
   next track. It never crashes the whole run.

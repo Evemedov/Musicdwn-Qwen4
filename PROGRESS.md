@@ -3,7 +3,7 @@
 - **Date:** 2026-12-15
 - **Scope:** `SPEC.md`, `musicdwn.py`, and the `musicdwn/` package
 - **Status:** review complete; fixes implemented on `dev` (see Implementation status below)
-- **Test note:** The original findings below are from static review (except item 1, verified against the live lrclib and lrc.red APIs). `pytest` was installed in `.venv` for the implementation and the full offline suite passes (`152 passed, 1 skipped`).
+- **Test note:** The original findings below are from static review (except item 1, verified against the live lrclib and lrc.red APIs). `pytest` was installed in `.venv` for the implementation and the full offline suite passes (`155 passed, 1 skipped`).
 
 ---
 
@@ -340,6 +340,9 @@ removal.
       provider and CLI tests.
 - [x] Item 12 — `SPEC.md`, `README.md`, `musicdwn.example.toml`, and
       `embed.py` documentation reconciled with final behavior.
+- [x] Follow-up — stale download-archive entries whose output file is missing
+      are pruned atomically and re-downloaded in the same run; tests in
+      `tests/test_downloader_extra.py`.
 
 ---
 
