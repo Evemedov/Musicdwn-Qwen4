@@ -19,7 +19,10 @@ from .models import Lyrics, LyricsLine, LyricsType, LyricsWord, join_words
 
 log = logging.getLogger(__name__)
 
-_PARTIAL_SECONDS = r"[0-5]?\d(?:\.\d{1,3})?"
+# 0-99 seconds: real-world LRC files sometimes contain overflow seconds
+# (e.g. ``[00:60.50]``); the ``minutes * 60 + seconds`` arithmetic below
+# normalizes them.  TTML times are validated separately (no overflow).
+_PARTIAL_SECONDS = r"\d{1,2}(?:\.\d{1,3})?"
 _LRC_LINE_RE = re.compile(rf"^\[(\d{{1,3}}):({_PARTIAL_SECONDS})\](.*)$")
 _LRC_MULTI_RE = re.compile(rf"\[(\d{{1,3}}):({_PARTIAL_SECONDS})\]")
 _WORD_STAMP_RE = re.compile(rf"<(\d{{1,3}}):({_PARTIAL_SECONDS})>")
@@ -68,6 +71,23 @@ def parse_lrc(text: str) -> list[LyricsLine]:
             continue
         stamps = list(_LRC_MULTI_RE.finditer(stripped))
         if not stamps:
+            continue
+        # Detect the maximal run of consecutive leading timestamps: stamps
+        # at offset 0 whose start equals the previous stamp's end.
+        run_end = 0
+        while (run_end < len(stamps) and stamps[run_end].start() == (
+                stamps[run_end - 1].end() if run_end > 0 else 0)):
+            run_end += 1
+        if run_end >= 2:
+            # Multi-timestamp line: every stamp in the run shares the body
+            # that follows the LAST stamp in the run.
+            body = stripped[stamps[run_end - 1].end():].strip()
+            if body:
+                for stamp in stamps[:run_end]:
+                    minutes = int(stamp.group(1))
+                    seconds = float(stamp.group(2))
+                    start = minutes * 60 + seconds
+                    lines.append(LyricsLine(start=start, end=None, text=body))
             continue
         for i, stamp in enumerate(stamps):
             minutes = int(stamp.group(1))

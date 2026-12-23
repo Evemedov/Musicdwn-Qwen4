@@ -60,7 +60,20 @@ _FEAT_RE = re.compile(r"(?i)^\s*(?:feat|featuring|ft|with)\b\.?\s+(.+)$")
 _SPLIT_RE = re.compile(r"^\s*([^|]{1,80}?)\s+[-–—]\s+(.+)$")
 
 _VEVO_RE = re.compile(r"(?i)\bvevo\b")
-_FEAT_CANON_RE = re.compile(r"(?i)\b(?:ft|featuring|with)\b\.?")
+# Feature separators inside an artist string, but only a whitespace-separated
+# keyword that follows an existing (non-empty) name: a leading "With ..." in a
+# band name (e.g. "With Confidence") or words merely ending in "ft"/"with"
+# (e.g. "Swift", "Aft") must survive untouched.  The lookbehind/`\s+` enforce
+# the name boundary and the lookahead keeps the keyword a standalone token.
+_FEAT_CANON_RE = re.compile(r"(?i)(?<=\S)\s+(?:ft|featuring|with)\b\.?(?=\s)")
+# Separators inside a featured-artist blob.  Punctuation ("," / "&") always
+# splits; word connectors ("x", "vs", "and") only split between two
+# non-empty names (see _split_feature_names).
+_FEATURE_SEP_RE = re.compile(
+    r"\s*(?:,|&|\bx\b|\bvs\.?\b|\band\b)\s*",
+    re.IGNORECASE,
+)
+_PUNCT_SEPARATORS = {",", "&"}
 _WS_RE = re.compile(r"\s+")
 _PUNCT_EDGE_RE = re.compile(r"^[\s,;:.!?\-–—]+|[\s,;:.!?\-–—]+$")
 
@@ -101,14 +114,41 @@ def token_similarity(a: Optional[str], b: Optional[str]) -> float:
     return len(ta & tb) / len(ta | tb)
 
 
+def _clean_feature_name(text: str) -> str:
+    """Trim edge punctuation/whitespace from one feature-name candidate."""
+    return _PUNCT_EDGE_RE.sub("", text).strip()
+
+
 def _split_feature_names(text: str) -> list[str]:
-    """Split a featured-artist blob on common separators."""
-    parts = re.split(r"\s*(?:,|&|\bx\b|\bvs\.?\b|\band\b)\s*", text, flags=re.IGNORECASE)
-    names = []
-    for part in parts:
-        cleaned = _PUNCT_EDGE_RE.sub("", part).strip()
-        if cleaned:
-            names.append(cleaned)
+    """Split a featured-artist blob on common separators.
+
+    Punctuation separators (``,`` / ``&``) always split.  Word connectors
+    (``x``, ``vs``, ``and``) only split when they occur *between* two
+    non-empty names, so a lone ``X``/``And``/``Vs`` is kept as a name and
+    empty entries are never produced.
+    """
+    names: list[str] = []
+    current = ""
+    pos = 0
+    while True:
+        match = _FEATURE_SEP_RE.search(text, pos)
+        if match is None:
+            break
+        before = current + text[pos:match.start()]
+        after = text[match.end():]
+        left = _clean_feature_name(before)
+        separator = match.group(0).strip()
+        if separator in _PUNCT_SEPARATORS or (left and _clean_feature_name(after)):
+            if left:
+                names.append(left)
+            current = ""
+        else:
+            # Not a separator between two names: keep the text verbatim.
+            current = before + match.group(0)
+        pos = match.end()
+    tail = _clean_feature_name(current + text[pos:])
+    if tail:
+        names.append(tail)
     return names
 
 
@@ -173,14 +213,12 @@ def _artist_name_keys(artist: str) -> set[str]:
     full = norm_key(artist)
     if full:
         keys.add(full)
-    parts = re.split(
-        r"(?i)\b(?:feat|ft|featuring|with)\b\.?|[,&]|\band\b|\bx\b",
-        artist,
-    )
+    parts = re.split(r"(?i)\b(?:feat|ft|featuring|with)\b\.?", artist)
     for part in parts:
-        key = norm_key(part)
-        if key:
-            keys.add(key)
+        for name in _split_feature_names(part):
+            key = norm_key(name)
+            if key:
+                keys.add(key)
     return keys
 
 
@@ -190,8 +228,14 @@ def _strip_vevo(artist: str) -> str:
 
 
 def _canon_features(artist: str) -> str:
-    """Normalize feat./ft./with separators to a canonical ``feat.`` form."""
-    return _WS_RE.sub(" ", _FEAT_CANON_RE.sub("feat.", artist)).strip()
+    """Normalize ft./featuring/with separators to a canonical ``feat.`` form.
+
+    Only a whitespace-separated separator that follows an existing name is
+    canonicalized, so a leading ``With`` in a band name (e.g. ``With
+    Confidence``) and words merely ending in ``ft``/``with`` (e.g. ``Swift``,
+    ``Aft``) are kept as-is.
+    """
+    return _WS_RE.sub(" ", _FEAT_CANON_RE.sub(" feat.", artist)).strip()
 
 
 def _split_artist_title(title: str, artist: str) -> tuple[str, str]:
@@ -258,7 +302,13 @@ def normalize_track(title: Optional[str], artist: Optional[str]) -> NormalizedTr
         existing = _artist_name_keys(artist_clean)
         extra = [name for name in features if norm_key(name) not in existing]
         if extra:
-            artist_clean = f"{artist_clean} feat. {', '.join(extra)}".strip()
+            # Only prepend "feat." when there is already an artist name; with
+            # an empty artist field the feature names stand alone (otherwise a
+            # leading "feat." would leak into provider searches).
+            if artist_clean:
+                artist_clean = f"{artist_clean} feat. {', '.join(extra)}".strip()
+            else:
+                artist_clean = ", ".join(extra)
 
     title_clean = _WS_RE.sub(" ", _PUNCT_EDGE_RE.sub("", title_clean)).strip()
     artist_clean = _WS_RE.sub(" ", _PUNCT_EDGE_RE.sub("", artist_clean)).strip()

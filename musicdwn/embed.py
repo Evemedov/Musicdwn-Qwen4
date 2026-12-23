@@ -284,8 +284,13 @@ def _verify_sidecar(path: Path, expected: str) -> None:
 # ---------------------------------------------------------------------- #
 def embed_lyrics(path: Path, lyrics: Lyrics, mode: str = "metadata") -> Optional[Path]:
     """Embed ``lyrics`` into ``path``; returns the sidecar path in sidecar mode."""
+    # Refuse empty/whitespace-only payloads BEFORE any writer runs (both
+    # modes): an empty tag/sidecar would fail read-back anyway, and leaving
+    # it behind would make has_lyrics() report lyrics that are not there.
+    expected = _render(lyrics)
+    if not expected.strip():
+        raise EmbedError(f"refusing to write empty lyrics for {path}")
     if mode == "sidecar":
-        expected = _render(lyrics)
         out = _embed_sidecar(path, lyrics)
         _verify_sidecar(out, expected)
         _ffprobe_check(path)
@@ -304,15 +309,19 @@ def embed_lyrics(path: Path, lyrics: Lyrics, mode: str = "metadata") -> Optional
 def has_lyrics(path: Path) -> bool:
     """Whether ``path`` (or its sidecar) already carries musicdwn lyrics.
 
-    Never raises — unreadable/broken files simply report ``False``.
+    Never raises — unreadable/broken files simply report ``False``.  An audio
+    file whose ``LYRICS`` tag exists but is empty/whitespace-only also reports
+    ``False`` (consistent with ``verify()``'s read-back check).
     Sidecars are validated more strictly: an ``.lrc`` must parse as real
     timestamped LRC, and a ``.txt`` must be non-empty and carry the
     musicdwn sidecar marker (so an unrelated text file is not counted).
     """
     try:
         if path.suffix.lower() in _MP3_EXTS | _OGG_EXTS | _MP4_EXTS:
-            _read_back(path)
-            return True
+            # An empty/whitespace-only LYRICS tag must not count as lyrics
+            # present — verify() rejects the same content on read-back.
+            if _read_back(path).strip():
+                return True
     except Exception:
         pass
     # Sidecar files count regardless of the current embed mode.

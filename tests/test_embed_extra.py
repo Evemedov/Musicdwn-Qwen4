@@ -411,3 +411,94 @@ def test_sidecar_mode_writes_no_source_tag(tmp_path):
     tags = OggOpus(dest).tags
     assert tags is None or "LYRICS_SOURCE" not in tags
     assert has_lyrics(dest) is True  # via the sidecar, not via tags
+
+
+# ---------------------------------------------------------------------- #
+# Bug 6: an empty LYRICS tag must not count as lyrics present (PROGRESS §6)
+# ---------------------------------------------------------------------- #
+
+def _write_empty_lyrics(path) -> None:
+    """Write an empty (whitespace-free) LYRICS tag to a generated audio file.
+
+    The tag physically exists after this, but its content is blank — the
+    exact state that used to make ``has_lyrics()`` report True forever.
+    """
+    ext = path.suffix.lower()
+    if ext == ".opus":
+        from mutagen.oggopus import OggOpus
+        audio = OggOpus(path)
+        # ffmpeg-generated opus files always carry a Vorbis comment block.
+        assert audio.tags is not None
+        audio.tags["LYRICS"] = [""]
+        audio.save()
+    elif ext == ".mp3":
+        from mutagen.id3 import ID3, USLT
+        try:
+            tags = ID3(path)
+        except Exception:
+            tags = ID3()
+        tags.add(USLT(encoding=3, lang="eng", desc="LYRICS", text=""))
+        tags.save(path)
+    elif ext == ".m4a":
+        from mutagen.mp4 import MP4, MP4FreeForm, MP4Tags
+        audio = MP4(path)
+        if audio.tags is None:
+            audio.tags = MP4Tags()
+        audio.tags["----:com.apple.iTunes:LYRICS"] = MP4FreeForm(b"")
+        audio.save()
+    else:
+        raise AssertionError(f"unexpected extension {ext}")
+
+
+@requires_ffmpeg
+@pytest.mark.parametrize("ext", [".opus", ".mp3", ".m4a"])
+def test_empty_lyrics_tag_not_counted_as_present(ext, tmp_path):
+    dest = _make_audio(tmp_path, ext)
+    _write_empty_lyrics(dest)
+    # The tag is physically there, but blank content must not count as
+    # lyrics, and verify() must reject it just like it rejects a blank
+    # sidecar read-back.
+    assert has_lyrics(dest) is False
+    with pytest.raises(EmbedError):
+        embed_mod.verify(dest)
+
+
+def test_embed_lyrics_refuses_empty_payload_before_writing(tmp_path):
+    audio = tmp_path / "song.opus"
+    audio.write_bytes(b"")
+    empty = Lyrics(type=LyricsType.SYNCED, provider="test", lines=[])
+    # Refused up front with the empty-payload error, before any writer runs.
+    with pytest.raises(EmbedError, match="empty lyrics"):
+        embed_lyrics(audio, empty, "metadata")
+    assert audio.read_bytes() == b""
+
+
+def test_embed_lyrics_refuses_whitespace_only_plain_payload(tmp_path):
+    audio = tmp_path / "song.opus"
+    audio.write_bytes(b"")
+    # A whitespace-only line renders blank in plain mode (no timestamps to
+    # rescue it); note this does NOT apply to SYNCED, whose LRC timestamps
+    # keep the payload non-blank even for whitespace-only text.
+    blank = Lyrics(type=LyricsType.PLAIN, provider="test",
+                   lines=[LyricsLine(0.0, text="   ")])
+    with pytest.raises(EmbedError, match="empty lyrics"):
+        embed_lyrics(audio, blank, "metadata")
+    assert audio.read_bytes() == b""
+    # Same refusal in sidecar mode, before any sidecar is written.
+    with pytest.raises(EmbedError, match="empty lyrics"):
+        embed_lyrics(audio, blank, "sidecar")
+    assert audio.read_bytes() == b""
+    assert not (tmp_path / "song.txt").exists()
+
+
+@requires_ffmpeg
+def test_embed_lyrics_empty_payload_leaves_real_file_untouched(tmp_path):
+    dest = _make_audio(tmp_path, ".opus")
+    before = dest.read_bytes()
+    empty = Lyrics(type=LyricsType.SYNCED, provider="test", lines=[])
+    # Before the fix, the writer ran first and left an empty LYRICS tag
+    # behind before verify() rejected it; the file must stay byte-identical.
+    with pytest.raises(EmbedError, match="empty lyrics"):
+        embed_lyrics(dest, empty, "metadata")
+    assert dest.read_bytes() == before
+    assert has_lyrics(dest) is False
