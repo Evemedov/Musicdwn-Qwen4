@@ -23,7 +23,7 @@ log = logging.getLogger(__name__)
 DEFAULT_OUTPUT_DIR = Path(__file__).resolve().parents[1] / "musics"
 
 #: Default yt-dlp output template (artist subfolder, per spec).
-DEFAULT_OUTTMPL = "%(artist)s/%(title)s.%(ext)s"
+DEFAULT_OUTTMPL = "%(artist,uploader|NA)s/%(title)s.%(ext)s"
 
 VALID_FORMATS = ("opus", "m4a", "mp3")
 VALID_EMBED_MODES = ("metadata", "sidecar")

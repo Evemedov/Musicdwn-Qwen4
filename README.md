@@ -53,7 +53,7 @@ python -m venv .venv
 | Option | Description |
 | --- | --- |
 | `-o, --output DIR` | Output directory (default `musics/`) |
-| `-T, --outtmpl TEMPLATE` | yt-dlp output template (default `%(artist)s/%(title)s.%(ext)s`) |
+| `-T, --outtmpl TEMPLATE` | yt-dlp output template (default `%(artist,uploader|NA)s/%(title)s.%(ext)s`) |
 | `-f, --format {opus,m4a,mp3}` | Output format (default `opus`) |
 | `--embed-mode {metadata,sidecar}` | Tags inside the file, or `.lrc`/`.txt` sidecars (default `metadata`) |
 | `--cookies FILE` | Netscape cookies.txt for restricted content |

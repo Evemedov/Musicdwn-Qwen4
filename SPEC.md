@@ -76,7 +76,7 @@ archive itself.
   (override with `-o/--output` or config).
 - Filenames/dirs built **exactly** with yt-dlp's `paths` + `outtmpl`
   semantics — `%`-escaping, restricted filenames and sanitization behave
-  like `yt-dlp -o`. Default template: `%(artist)s/%(title)s.%(ext)s`.
+  like `yt-dlp -o`. Default template: `%(artist,uploader|NA)s/%(title)s.%(ext)s`.
 - Overridable via `--outtmpl` / `MUSICDWN_OUTTMPL` / config `outtmpl`.
 
 **Done when**
