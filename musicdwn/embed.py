@@ -15,6 +15,25 @@ mp3 (ID3)          ``USLT`` (plain/synced) or  desc ``LYRICS`` / ``LYRICS``
 m4a (iTunes)       ``----:com.apple.iTunes:LYRICS`` freeform atom (UTF-8)
 =================  ==========================  ===============================
 
+Attribution (``LYRICS_SOURCE``) is written in metadata mode **only** when the
+lyrics carry attribution (e.g. Unison sheets, whose license requires credit);
+the value is rendered by ``render_attribution`` (single format, no per-container
+drift) and read back exactly after writing:
+
+=================  ==========================  ===============================
+container          tag                         notes
+=================  ==========================  ===============================
+opus/ogg (Vorbis)  ``LYRICS_SOURCE``           Vorbis comment
+mp3 (ID3)          ``TXXX:LYRICS_SOURCE``      text frame (desc ``LYRICS_SOURCE``,
+                                                not ``WXXX`` — it is text, not a URL)
+m4a (iTunes)       ``----:com.apple.iTunes:LYRICS_SOURCE`` freeform atom (UTF-8)
+=================  ==========================  ===============================
+
+A pre-existing ``LYRICS_SOURCE`` is always removed before writing, so a
+re-embed without attribution cleanly removes a stale tag.  Sidecar mode never
+touches tags (no ``LYRICS_SOURCE`` there), and ``LYRICS_SOURCE`` alone never
+counts as lyrics for skip/backfill purposes.
+
 Legacy names (``SYNCEDLYRICS``, ``LYRICS_WORD``) from older versions are
 recognised on read-back and removed when a file is re-embedded.
 
@@ -36,13 +55,15 @@ import tempfile
 from pathlib import Path
 from typing import Optional
 
-from .providers.models import Lyrics, LyricsType
+from .providers.models import Lyrics, LyricsType, render_attribution
 
 log = logging.getLogger(__name__)
 
 TAG_PLAIN = "LYRICS"
 TAG_SYNCED = "LYRICS"
 TAG_WORD = "LYRICS"
+#: Attribution tag for embedded lyrics (PROGRESS.md decision D4/D6).
+TAG_SOURCE = "LYRICS_SOURCE"
 
 # Legacy tag names from before everything was unified into "LYRICS".  They
 # are still recognised on read-back (so files written by older versions keep
@@ -102,12 +123,14 @@ def _embed_mp3(path: Path, lyrics: Lyrics) -> None:
     # Remove previous musicdwn lyric frames, then write the fresh one.
     # ID3 dicts are keyed by frame HashKey (``USLT:desc:lang``, ``APIC:``),
     # so plain "USLT" lookups never match — scan the keys instead.
+    # ``TAG_SOURCE`` ("LYRICS_SOURCE") is a distinct TXXX desc and never
+    # collides with the lyric descs; it gets the same hygiene treatment.
     for key in list(tags.keys()):
         if key.startswith("USLT:") and isinstance(tags[key], USLT):
             if tags[key].desc in (TAG_PLAIN, TAG_SYNCED, _LEGACY_TAG_SYNCED):
                 del tags[key]
         elif isinstance(tags[key], TXXX) and tags[key].desc in (
-                TAG_WORD, _LEGACY_TAG_WORD):
+                TAG_WORD, TAG_SOURCE, _LEGACY_TAG_WORD):
             del tags[key]
     text = _render(lyrics)
     if lyrics.type == LyricsType.WORD:
@@ -115,6 +138,10 @@ def _embed_mp3(path: Path, lyrics: Lyrics) -> None:
     else:
         desc = TAG_PLAIN if lyrics.type == LyricsType.PLAIN else TAG_SYNCED
         tags.add(USLT(encoding=3, lang="eng", desc=desc, text=text))
+    source = render_attribution(lyrics.attribution)
+    if source:
+        # Text frame (TXXX), not WXXX — the attribution is prose, not a URL.
+        tags.add(TXXX(encoding=3, desc=TAG_SOURCE, text=source))
     audio.save()
 
 
@@ -128,11 +155,14 @@ def _embed_ogg(path: Path, lyrics: Lyrics) -> None:
     tags = audio.tags
     if tags is None:
         raise EmbedError(f"opus file has no Vorbis comment block: {path}")
-    for name in (TAG_PLAIN, TAG_WORD, _LEGACY_TAG_WORD, TAG_SYNCED,
-                 _LEGACY_TAG_SYNCED):
+    for name in (TAG_PLAIN, TAG_WORD, TAG_SOURCE, _LEGACY_TAG_WORD,
+                 TAG_SYNCED, _LEGACY_TAG_SYNCED):
         if name in tags:
             del tags[name]
     tags[_tag_name(lyrics)] = [_render(lyrics)]
+    source = render_attribution(lyrics.attribution)
+    if source:
+        tags[TAG_SOURCE] = [source]
     audio.save()
 
 
@@ -147,17 +177,24 @@ def _embed_mp4(path: Path, lyrics: Lyrics) -> None:
         audio.tags = MP4Tags()
     tags = audio.tags
     name = _tag_name(lyrics)
-    # Drop previous musicdwn freeform atoms — current and legacy names.
+    # Drop previous musicdwn freeform atoms — current and legacy names, plus
+    # the attribution atom (it is deleted even when the new lyrics carry no
+    # attribution, so a stale LYRICS_SOURCE never survives a re-embed).
     for key in list(tags.keys()):
         if not isinstance(key, str):
             continue
         prefix = "----:com.apple.iTunes:"
         if key.startswith(prefix + name) or \
+                key.startswith(prefix + TAG_SOURCE) or \
                 key.startswith(prefix + _LEGACY_TAG_WORD) or \
                 key.startswith(prefix + _LEGACY_TAG_SYNCED):
             del tags[key]
     key = f"----:com.apple.iTunes:{name}"
     tags[key] = MP4FreeForm(_render(lyrics).encode("utf-8"))
+    source = render_attribution(lyrics.attribution)
+    if source:
+        tags[f"----:com.apple.iTunes:{TAG_SOURCE}"] = MP4FreeForm(
+            source.encode("utf-8"))
     audio.save()
 
 
@@ -255,7 +292,12 @@ def embed_lyrics(path: Path, lyrics: Lyrics, mode: str = "metadata") -> Optional
         return out
     writer = _writer_for(path)
     writer(path, lyrics)
-    verify(path)
+    # When the lyrics carry attribution, verify the LYRICS_SOURCE tag reads
+    # back exactly (missing/corrupted tag -> EmbedError, same contract as the
+    # lyrics read-back).  Sidecar mode never gets here — tags stay untouched.
+    expected_source = (render_attribution(lyrics.attribution)
+                       if lyrics.attribution is not None else None)
+    verify(path, expected_source=expected_source)
     return None
 
 
@@ -293,17 +335,74 @@ def has_lyrics(path: Path) -> bool:
     return False
 
 
-def verify(path: Path) -> str:
+def verify(path: Path, expected_source: Optional[str] = None) -> str:
     """Re-open the file and read the lyrics back; raises :class:`EmbedError`.
 
     Also runs ``ffprobe`` (when available) to confirm the container is still
-    valid after tagging.
+    valid after tagging.  When ``expected_source`` is not ``None``, the
+    ``LYRICS_SOURCE`` attribution is read back as well and must match exactly
+    (a missing or corrupted tag raises :class:`EmbedError`).
     """
     text = _read_back(path)
     if not text.strip():
         raise EmbedError(f"lyrics read-back empty for {path}")
     _ffprobe_check(path)
+    if expected_source is not None:
+        actual = _read_source_back(path)
+        if actual != expected_source:
+            raise EmbedError(
+                f"LYRICS_SOURCE read-back mismatch for {path}: "
+                f"expected {expected_source!r}, got {actual!r}")
     return text
+
+
+def _read_source_back(path: Path) -> Optional[str]:
+    """Read the ``LYRICS_SOURCE`` tag back per container; ``None`` when absent.
+
+    Never raises for a *missing* tag — that is the caller's signal to fail
+    the read-back check when an attribution was expected.
+    """
+    ext = path.suffix.lower()
+    if ext in _MP3_EXTS:
+        from mutagen.id3 import ID3, TXXX
+        from mutagen.mp3 import MP3
+
+        audio = MP3(path)
+        tags = audio.tags
+        if tags is None:
+            return None
+        for key in tags.keys():
+            frame = tags[key]
+            if isinstance(frame, TXXX) and frame.desc == TAG_SOURCE:
+                value = frame.text
+                if isinstance(value, (list, tuple)):
+                    value = value[0] if value else ""
+                return str(value)
+        return None
+    if ext in _OGG_EXTS:
+        from mutagen.oggopus import OggOpus
+
+        audio = OggOpus(path)
+        if TAG_SOURCE not in audio.tags:
+            return None
+        value = audio.tags[TAG_SOURCE]
+        if isinstance(value, (list, tuple)):
+            value = value[0] if value else ""
+        return str(value)
+    if ext in _MP4_EXTS:
+        from mutagen.mp4 import MP4
+
+        audio = MP4(path)
+        key = f"----:com.apple.iTunes:{TAG_SOURCE}"
+        if audio.tags is None or key not in audio.tags:
+            return None
+        value = audio.tags[key]
+        if isinstance(value, (list, tuple)):
+            if not value:
+                return ""
+            value = value[0]
+        return bytes(value).decode("utf-8", "replace")
+    return None
 
 
 def _read_back(path: Path) -> str:

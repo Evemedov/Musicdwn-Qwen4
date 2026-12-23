@@ -35,10 +35,16 @@ duration_tolerance = 10
 # wins.  Types are sought strictly: word-synced → line-synced → plain.
 # Unknown provider names are configuration errors; duplicates are ignored.
 # `spotify` is experimental and opt-in only (not in the default order).
+# `unison` (Unison / Better Lyrics, community DB) is keyless — it needs no
+# auth or settings, so listing it by name is all it takes.  Note that
+# `--provider`, `MUSICDWN_PROVIDERS` and this `order` REPLACE the whole
+# provider order, so a custom override must list `unison` explicitly if you
+# want it.
 order = [
   "ytmusic",
   "lrcred",
   "lrclib",
+  "unison",
   "kugou",
   "netease",
 ]

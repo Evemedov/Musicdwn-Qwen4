@@ -83,12 +83,45 @@ class LyricsLine:
 
 
 @dataclass
+class LyricsAttribution:
+    """Credit line for a lyrics sheet (Unison license requires attribution)."""
+
+    source: str                       # e.g. "Unison (Better Lyrics)"
+    submitter: Optional[str] = None   # display name
+    submitter_url: Optional[str] = None  # /curator/<keyId> page
+    page_url: Optional[str] = None    # /song/<videoId> page
+
+
+def render_attribution(attr: Optional[LyricsAttribution]) -> str:
+    """Render the ``LYRICS_SOURCE`` tag value (PROGRESS.md decision D5).
+
+    ``Unison (Better Lyrics) — submitted by <displayName> (<curatorUrl>) — <songUrl>``
+
+    The "submitted by …" segment is omitted when there is no submitter, the
+    "— <songUrl>" segment when there is no page URL, and ``attr is None``
+    yields ``""`` (nothing to write).
+    """
+    if attr is None:
+        return ""
+    segments = [attr.source]
+    if attr.submitter:
+        segment = f"submitted by {attr.submitter}"
+        if attr.submitter_url:
+            segment += f" ({attr.submitter_url})"
+        segments.append(segment)
+    if attr.page_url:
+        segments.append(attr.page_url)
+    return " — ".join(segments)
+
+
+@dataclass
 class Lyrics:
     """Lyrics of a single type, ready for embedding."""
 
     type: LyricsType
     provider: str = ""
     lines: list[LyricsLine] = field(default_factory=list)
+    attribution: Optional[LyricsAttribution] = None  # trailing defaulted field
 
     @property
     def text(self) -> str:

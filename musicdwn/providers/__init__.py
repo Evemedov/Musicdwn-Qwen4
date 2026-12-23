@@ -30,6 +30,7 @@ from .lrclib import LrcLibProvider
 from .lrcred import LrcRedProvider
 from .netease import NeteaseProvider
 from .spotify import SpotifyProvider
+from .unison import UnisonProvider
 from .ytmusic import YtMusicProvider
 
 log = logging.getLogger(__name__)
@@ -39,14 +40,17 @@ REGISTRY: dict[str, type[Provider]] = {
     "ytmusic": YtMusicProvider,
     "lrcred": LrcRedProvider,
     "lrclib": LrcLibProvider,
+    "unison": UnisonProvider,
     "kugou": KugouProvider,
     "netease": NeteaseProvider,
     "spotify": SpotifyProvider,
 }
 
 #: Default provider order (working providers; spotify is opt-in only).
+#: ``unison`` sits after ``lrclib`` (D2): under strict type priority it is
+#: the 3rd WORD source and backstops lrclib's plain/synced coverage.
 DEFAULT_ORDER: list[str] = [
-    "ytmusic", "lrcred", "lrclib", "kugou", "netease",
+    "ytmusic", "lrcred", "lrclib", "unison", "kugou", "netease",
 ]
 
 __all__ = [

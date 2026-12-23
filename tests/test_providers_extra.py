@@ -17,6 +17,7 @@ from musicdwn.providers.lrclib import LrcLibProvider
 from musicdwn.providers.lrcred import LrcRedProvider
 from musicdwn.providers.models import Lyrics, LyricsLine, LyricsType, TrackMatch
 from musicdwn.providers.spotify import SpotifyProvider
+from musicdwn.providers.unison import UnisonProvider
 from musicdwn.providers.ytmusic import YtMusicProvider
 
 
@@ -378,3 +379,28 @@ class TestLifecycleAndMatching:
             build_providers(["lrclib", "lrclib"])) == 1
         with pytest.raises(ValueError):
             build_providers(["does-not-exist"])
+
+
+class TestUnisonRegistry:
+    """Registry/order coverage for the unison provider (PROGRESS.md T9)."""
+
+    def test_default_order_places_unison_after_lrclib(self):
+        from musicdwn.providers import DEFAULT_ORDER
+        assert DEFAULT_ORDER == ["ytmusic", "lrcred", "lrclib", "unison",
+                                 "kugou", "netease"]
+        assert DEFAULT_ORDER[DEFAULT_ORDER.index("lrclib") + 1] == "unison"
+
+    def test_registry_maps_unison_to_provider_class(self):
+        from musicdwn.providers import REGISTRY
+        assert REGISTRY["unison"] is UnisonProvider
+
+    def test_build_providers_instantiates_unison(self):
+        providers = build_providers(["unison"])
+        try:
+            assert len(providers) == 1
+            assert isinstance(providers[0], UnisonProvider)
+            assert providers[0].name == "unison"
+            assert providers[0].configured() is True
+        finally:
+            for provider in providers:
+                provider.close()
