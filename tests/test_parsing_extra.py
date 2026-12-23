@@ -103,3 +103,35 @@ class TestTlayeredWhitespace:
             False, False]
         assert [w.no_space_before for w in lyrics.lines[2].words] == [
             False, True, True]
+
+
+class TestLrcOverflowSeconds:
+    """Bug 3: LRC timestamps with seconds >= 60 (e.g. [00:60.50]) used to
+    be rejected by _PARTIAL_SECONDS and silently dropped."""
+
+    def test_parse_lrc_accepts_overflow_seconds(self):
+        lines = parse_lrc("[00:60.50]line")
+        assert len(lines) == 1
+        assert lines[0].start == 60.5
+        assert lines[0].text == "line"
+
+    def test_has_lrc_timestamps_and_classify(self):
+        assert has_lrc_timestamps("[00:60.50]line") is True
+        assert classify_text("[00:60.50]line") == LyricsType.SYNCED
+
+    def test_lyrics_from_lrc_normalizes_overflow(self):
+        from musicdwn.providers.parsing import lyrics_from_lrc
+
+        lyrics = lyrics_from_lrc("[00:60.50]line", "test")
+        assert lyrics is not None
+        assert lyrics.type == LyricsType.SYNCED
+        assert lyrics.to_lrc() == "[01:00.50]line"
+
+    def test_enhanced_word_stamp_accepts_overflow(self):
+        text = "[00:01.00]<00:60.50>word"
+        lyrics = lyrics_from_text(text, "test")
+        assert lyrics is not None
+        assert lyrics.type == LyricsType.WORD
+        line = lyrics.lines[0]
+        assert [w.text for w in line.words] == ["word"]
+        assert line.words[0].start == 60.5

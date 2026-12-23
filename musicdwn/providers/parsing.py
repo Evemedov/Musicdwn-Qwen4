@@ -19,7 +19,10 @@ from .models import Lyrics, LyricsLine, LyricsType, LyricsWord, join_words
 
 log = logging.getLogger(__name__)
 
-_PARTIAL_SECONDS = r"[0-5]?\d(?:\.\d{1,3})?"
+# 0-99 seconds: real-world LRC files sometimes contain overflow seconds
+# (e.g. ``[00:60.50]``); the ``minutes * 60 + seconds`` arithmetic below
+# normalizes them.  TTML times are validated separately (no overflow).
+_PARTIAL_SECONDS = r"\d{1,2}(?:\.\d{1,3})?"
 _LRC_LINE_RE = re.compile(rf"^\[(\d{{1,3}}):({_PARTIAL_SECONDS})\](.*)$")
 _LRC_MULTI_RE = re.compile(rf"\[(\d{{1,3}}):({_PARTIAL_SECONDS})\]")
 _WORD_STAMP_RE = re.compile(rf"<(\d{{1,3}}):({_PARTIAL_SECONDS})>")
