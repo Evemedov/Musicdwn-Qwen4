@@ -50,20 +50,20 @@ python -m venv .venv
 
 ### Options
 
-| Option | Description |
-| --- | --- |
-| `-o, --output DIR` | Output directory (default `musics/`) |
-| `-T, --outtmpl TEMPLATE` | yt-dlp output template (default `%(artist,uploader|NA)s/%(title)s.%(ext)s`) |
-| `-f, --format {opus,m4a,mp3}` | Output format (default `opus`) |
-| `--embed-mode {metadata,sidecar}` | Tags inside the file, or `.lrc`/`.txt` sidecars (default `metadata`) |
-| `--cookies FILE` | Netscape cookies.txt for restricted content |
-| `--provider NAME` | Provider order override (repeatable, in order) |
-| `--duration-tolerance SECONDS` | Max duration deviation for a lyrics match (default `10`) |
-| `--no-lyrics` | Skip the lyrics search |
-| `--force` | Re-download even if the URL is in the archive |
-| `--config FILE` | TOML config file (see `musicdwn.example.toml`) |
-| `--log-level LEVEL` | `DEBUG`, `INFO`, `WARNING`, `ERROR` or `CRITICAL` (default `WARNING`) |
-| `--version` | Print the version and exit |
+| Option                            | Description                                                                  |
+| --------------------------------- | ---------------------------------------------------------------------------- |
+| `-o, --output DIR`                | Output directory (default `musics/`)                                         |
+| `-T, --outtmpl TEMPLATE`          | yt-dlp output template (default `%(artist,uploader\|NA)s/%(title)s.%(ext)s`) |
+| `-f, --format {opus,m4a,mp3}`     | Output format (default `opus`)                                               |
+| `--embed-mode {metadata,sidecar}` | Tags inside the file, or `.lrc`/`.txt` sidecars (default `metadata`)         |
+| `--cookies FILE`                  | Netscape cookies.txt for restricted content                                  |
+| `--provider NAME`                 | Provider order override (repeatable, in order)                               |
+| `--duration-tolerance SECONDS`    | Max duration deviation for a lyrics match (default `10`)                     |
+| `--no-lyrics`                     | Skip the lyrics search                                                       |
+| `--force`                         | Re-download even if the URL is in the archive                                |
+| `--config FILE`                   | TOML config file (see `musicdwn.example.toml`)                               |
+| `--log-level LEVEL`               | `DEBUG`, `INFO`, `WARNING`, `ERROR` or `CRITICAL` (default `WARNING`)        |
+| `--version`                       | Print the version and exit                                                   |
 
 ### Exit codes
 
