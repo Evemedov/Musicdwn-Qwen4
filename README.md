@@ -125,7 +125,6 @@ unrelated title/artist candidates are filtered out. Default order:
 | ytmusic | `pip install ytmusicapi` | YouTube Music's own lyrics; falls back to metadata search |
 | spotify | — | experimental scraping, **opt-in only**; expected to break at times |
 
-`unison` needs no configuration — listing it by name is all it takes.
 `--provider`, `MUSICDWN_PROVIDERS` and the config `order` **replace** the
 whole provider order, so a custom override must list `unison` explicitly if
 you want it.
