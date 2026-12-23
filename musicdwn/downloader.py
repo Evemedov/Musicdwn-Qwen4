@@ -227,8 +227,14 @@ def _classify_processed(ydl: yt_dlp.YoutubeDL, entry: dict[str, Any],
         processed.get("_status") or "not downloaded")
 
 
-def _entry_metadata(info: dict[str, Any]) -> dict[str, Any]:
-    """Pull the fields we need for normalization and lyrics search."""
+def entry_metadata(info: dict[str, Any]) -> dict[str, Any]:
+    """Pull the fields we need for normalization and lyrics search.
+
+    ``artist`` may arrive as a list/tuple (e.g. multiple credited artists);
+    it is joined with ``", "`` so a Python list repr can never leak into
+    normalization, provider searches or summaries.  ``album``/``duration``
+    are converted to ``str``/``float`` (or ``None`` when absent).
+    """
     artist = info.get("artist")
     if isinstance(artist, (list, tuple)):
         artist = ", ".join(str(a) for a in artist if a)

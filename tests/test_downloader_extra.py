@@ -174,3 +174,17 @@ def test_force_redownloads_without_duplicating_archive_line(
     assert downloads == ["R00"]
     lines = cfg.archive_path.read_text(encoding="utf-8").splitlines()
     assert lines.count("youtube R00") == 1
+
+
+def test_entry_metadata_joins_list_artist():
+    meta = downloader.entry_metadata({
+        "title": "Song", "artist": ["A", "B"], "album": "Alb",
+        "duration": 123.5})
+    assert meta == {"title": "Song", "artist": "A, B", "album": "Alb",
+                    "duration": 123.5}
+
+
+def test_entry_metadata_empty_artist_becomes_empty_string():
+    meta = downloader.entry_metadata({"title": "Song", "artist": []})
+    assert meta["artist"] == ""
+    assert meta["title"] == "Song"

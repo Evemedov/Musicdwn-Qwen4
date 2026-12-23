@@ -18,7 +18,7 @@ import typer
 
 from . import __version__
 from .config import Config, ConfigError, build_config
-from .downloader import TrackDownload, download
+from .downloader import TrackDownload, download, entry_metadata
 from .embed import EmbedError, embed_lyrics, has_lyrics
 from .metadata import ensure_metadata
 from .normalize import normalize_track
@@ -47,8 +47,9 @@ def _summary_line(index: int, total: int, track: TrackDownload,
     title = ""
     artist = ""
     if track.info is not None:
-        title = str(track.info.get("title") or "?")
-        artist = str(track.info.get("artist") or "")
+        meta = entry_metadata(track.info)
+        title = meta["title"] or "?"
+        artist = meta["artist"]
     name = f"{artist} - {title}" if artist else title
     return f"[{index}/{total}] {name} | {lyrics_info} | {target}"
 
@@ -194,12 +195,10 @@ def download_command(
             assert track.info is not None and track.filepath is not None
             # Descriptive tags + cover art: independent of the lyrics mode.
             ensure_metadata(track.filepath, track.info, overwrite=True)
-            meta = {
-                "title": str(track.info.get("title") or ""),
-                "artist": str(track.info.get("artist") or ""),
-                "album": track.info.get("album"),
-                "duration": track.info.get("duration"),
-            }
+            # Single shared helper: list-valued artist metadata is joined
+            # with ", " so no Python list repr reaches normalization or the
+            # provider searches.
+            meta = entry_metadata(track.info)
             if no_lyrics:
                 # No lyric inspection/counting at all in --no-lyrics mode.
                 typer.echo(_summary_line(

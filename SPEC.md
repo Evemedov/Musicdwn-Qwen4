@@ -257,7 +257,8 @@ every download result:
   field is ignored unless it parses as an int; `upload_date` (`YYYYMMDD`)
   becomes an ISO date; track number/total come from
   `playlist_index`/`playlist_count`; the `link` tag holds the source URL
-  (`webpage_url`).
+  (`webpage_url`).  List-valued artist metadata is joined with `", "`, and
+  the same joined value is used for the tags and the lyrics search.
 - **Cover art**: fetched over httpx, preferring the highest-quality
   JPEG/PNG thumbnail; YouTube's default WebP is converted to JPEG with
   ffmpeg. No ffmpeg (or no thumbnail) → text tags are still written, cover

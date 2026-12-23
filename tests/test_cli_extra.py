@@ -176,3 +176,38 @@ def test_run_scoped_cache_reused_across_tracks(tmp_path, monkeypatch):
     assert provider.search_calls == 2
     assert provider.fetch_calls == 1
     assert "2 entries — 2 downloaded, 0 skipped, 2 with lyrics" in result.output
+
+
+def test_list_artist_is_joined_not_leaked_as_repr(tmp_path, monkeypatch):
+    """A list-valued ``artist`` must reach normalization/provider searches
+    and the summary line as ``"Artist A, Artist B"``, never a Python list
+    repr like ``"['Artist A', 'Artist B']"``."""
+    track = TrackDownload(
+        info={"title": "Song", "artist": ["Artist A", "Artist B"],
+              "album": "Alb", "duration": 123},
+        filepath=tmp_path / "song.opus",
+        status="downloaded",
+    )
+    monkeypatch.setattr(
+        cli, "download", lambda cfg, url, force=False: ([track], None))
+    monkeypatch.setattr(cli, "ensure_metadata", lambda *a, **k: True)
+
+    captured: dict = {}
+
+    def fake_find_lyrics(title, artist, album, duration, *args, **kwargs):
+        captured.update(
+            title=title, artist=artist, album=album, duration=duration)
+        return None
+
+    monkeypatch.setattr(cli, "build_providers", lambda order: [])
+    monkeypatch.setattr(cli, "find_lyrics", fake_find_lyrics)
+
+    result = CliRunner().invoke(app, ["download", "https://example.com"])
+    # Exit code 1: the track downloaded but no lyrics were found.
+    assert result.exit_code == 1
+    assert captured["title"] == "Song"
+    assert captured["artist"] == "Artist A, Artist B"
+    assert captured["album"] == "Alb"
+    assert captured["duration"] == 123.0
+    assert "['" not in result.output
+    assert "Artist A, Artist B - Song" in result.output
