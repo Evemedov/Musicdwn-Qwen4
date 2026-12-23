@@ -136,3 +136,22 @@ class TestFeatureConnectorEdges:
         assert n.artist == "Main Artist feat. A"
         n2 = normalize_track("Song (feat. , B)", "Main Artist")
         assert n2.artist == "Main Artist feat. B"
+
+
+class TestEmptyArtistFeature:
+    """Bug 2 regression tests: features with an empty artist field."""
+
+    def test_empty_artist_single_feature_no_leading_feat(self):
+        n = normalize_track("Song (feat. Someone)", "")
+        assert n.title == "Song"
+        assert n.artist == "Someone"
+
+    def test_empty_artist_multiple_features_joined_without_feat(self):
+        n = normalize_track("Song (feat. B & C)", "")
+        assert n.title == "Song"
+        assert n.artist == "B, C"
+
+    def test_non_empty_artist_still_gets_feat_prefix(self):
+        n = normalize_track("Song (feat. Somebody)", "Main Artist")
+        assert n.title == "Song"
+        assert n.artist == "Main Artist feat. Somebody"

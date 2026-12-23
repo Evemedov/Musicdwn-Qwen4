@@ -302,7 +302,13 @@ def normalize_track(title: Optional[str], artist: Optional[str]) -> NormalizedTr
         existing = _artist_name_keys(artist_clean)
         extra = [name for name in features if norm_key(name) not in existing]
         if extra:
-            artist_clean = f"{artist_clean} feat. {', '.join(extra)}".strip()
+            # Only prepend "feat." when there is already an artist name; with
+            # an empty artist field the feature names stand alone (otherwise a
+            # leading "feat." would leak into provider searches).
+            if artist_clean:
+                artist_clean = f"{artist_clean} feat. {', '.join(extra)}".strip()
+            else:
+                artist_clean = ", ".join(extra)
 
     title_clean = _WS_RE.sub(" ", _PUNCT_EDGE_RE.sub("", title_clean)).strip()
     artist_clean = _WS_RE.sub(" ", _PUNCT_EDGE_RE.sub("", artist_clean)).strip()
