@@ -115,3 +115,62 @@ def test_archive_rewrite_failure_still_redownloads(
     assert results[0].status == "downloaded"
     assert downloads == ["R00"]
     assert Path(info["_path"]).exists()
+
+
+def test_force_records_archive_entry_on_fresh_output_dir(
+        tmp_path, monkeypatch):
+    """--force on a fresh dir downloads, records the archive, and the
+    following normal run skips the track instead of re-downloading."""
+    info = _entry(tmp_path)
+    cfg = Config(output_dir=tmp_path)
+    assert not cfg.archive_path.exists()
+    downloads: list[str] = []
+    monkeypatch.setattr(
+        downloader.yt_dlp, "YoutubeDL", _fake_ydl_class(info, downloads))
+
+    results, error = downloader.download(
+        cfg, "https://example.com/watch?v=R00", force=True)
+
+    assert error is None
+    assert len(results) == 1
+    assert results[0].status == "downloaded"
+    assert results[0].filepath == Path(info["_path"])
+    assert Path(info["_path"]).exists()
+    assert cfg.archive_path.exists()
+    assert cfg.archive_path.read_text(encoding="utf-8").splitlines() == [
+        "youtube R00"]
+
+    # Second run, normal mode: the recorded entry makes it skip.
+    results, error = downloader.download(
+        cfg, "https://example.com/watch?v=R00", force=False)
+
+    assert error is None
+    assert len(results) == 1
+    assert results[0].status == "skipped"
+    assert results[0].filepath == Path(info["_path"])
+    assert downloads == ["R00"]
+
+
+def test_force_redownloads_without_duplicating_archive_line(
+        tmp_path, monkeypatch):
+    """--force re-downloads an archived track and leaves exactly one
+    archive line for it afterwards."""
+    info = _entry(tmp_path)
+    path = Path(info["_path"])
+    path.parent.mkdir(parents=True)
+    path.write_bytes(b"audio")
+    cfg = Config(output_dir=tmp_path)
+    cfg.archive_path.write_text("youtube R00\n", encoding="utf-8")
+    downloads: list[str] = []
+    monkeypatch.setattr(
+        downloader.yt_dlp, "YoutubeDL", _fake_ydl_class(info, downloads))
+
+    results, error = downloader.download(
+        cfg, "https://example.com/watch?v=R00", force=True)
+
+    assert error is None
+    assert len(results) == 1
+    assert results[0].status == "downloaded"
+    assert downloads == ["R00"]
+    lines = cfg.archive_path.read_text(encoding="utf-8").splitlines()
+    assert lines.count("youtube R00") == 1

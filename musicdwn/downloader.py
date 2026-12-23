@@ -3,7 +3,8 @@
 Path/filename building is delegated entirely to yt-dlp (``paths`` +
 ``outtmpl``) so behavior matches yt-dlp semantics exactly — including ``%``
 escaping, restricted filenames and path sanitization.  Idempotency is handled
-with a yt-dlp download archive; ``--force`` disables it.
+with a yt-dlp download archive; ``--force`` bypasses it for the current run
+but still records the downloaded entries.
 
 The download runs in two passes over two :class:`yt_dlp.YoutubeDL` instances:
 
@@ -12,9 +13,11 @@ The download runs in two passes over two :class:`yt_dlp.YoutubeDL` instances:
    be absent here because yt-dlp's ``extract_info`` returns ``None`` for URLs
    whose video is already archived, and playlist handling drops archived
    entries from the result set — both would hide tracks from the summary.
-2. **Download pass** — an instance *with* the archive (unless ``--force``)
-   downloads each entry not yet archived via ``process_ie_result``; yt-dlp
-   records every successful download in the archive itself.
+2. **Download pass** — an instance *with* the archive downloads each entry
+   not yet archived via ``process_ie_result``; yt-dlp records every
+   successful download in the archive itself.  Under ``--force`` the current
+   entries' archive IDs are forgotten first, so they are re-downloaded and
+   recorded again.
 
 Every format goes through ``FFmpegExtractAudio`` so the final container is
 always one mutagen can read (``.opus`` / ``.m4a`` / ``.mp3``), never ``.webm``.
@@ -250,11 +253,11 @@ def download(cfg: Config, url: str, force: bool = False
             cfg.output_dir.mkdir(parents=True, exist_ok=True)
         except OSError as exc:
             return [], f"cannot create output directory {cfg.output_dir}: {exc}"
-        archive_ids: set[str] = set() if force else _load_archive_ids(cfg.archive_path)
+        archive_ids: set[str] = _load_archive_ids(cfg.archive_path)
         # Metadata pass: no archive, so every entry (even archived ones) is
         # visible with full metadata for the per-track summary.
         with yt_dlp.YoutubeDL(build_opts(cfg, use_archive=False)) as meta_ydl, \
-                yt_dlp.YoutubeDL(build_opts(cfg, use_archive=not force)) as dl_ydl:
+                yt_dlp.YoutubeDL(build_opts(cfg, use_archive=True)) as dl_ydl:
             data = meta_ydl.extract_info(url, download=False)
             if data is None:
                 return [], "yt-dlp returned no data"
@@ -275,6 +278,26 @@ def download(cfg: Config, url: str, force: bool = False
                     # constructor; forget stale ids even if the file rewrite
                     # failed so this run still re-downloads them.
                     _forget_archive_ids(dl_ydl, stale)
+
+            if force:
+                # Bypass the archive for this run only: drop the current
+                # entries' ids from the archive file (prevents duplicate
+                # lines once yt-dlp records the re-downloads) and from
+                # yt-dlp's in-memory archive (so nothing is skipped), then
+                # re-download everything.  ``record_download_archive()``
+                # still writes the ids back because ``download_archive`` is
+                # set on this instance.
+                force_ids: set[str] = set()
+                for entry in entries:
+                    if entry is None:
+                        continue
+                    archive_id = _archive_id(entry)
+                    if archive_id is not None:
+                        force_ids.add(archive_id)
+                _remove_archive_ids(cfg.archive_path, force_ids)
+                _forget_archive_ids(dl_ydl, force_ids)
+                # Every entry must be re-downloaded in force mode.
+                archive_ids = set()
 
             results: list[TrackDownload] = []
             for entry in entries:

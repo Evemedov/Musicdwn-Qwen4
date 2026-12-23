@@ -43,8 +43,9 @@ Python 3.11+ required (`tomllib`). Virtualenv lives at `.venv/`.
 - Optional Netscape `cookies.txt` for age/region-restricted content.
 - **Idempotent downloads** via a yt-dlp download archive
   (`<output_dir>/.musicdwn_archive.txt`). Re-running never re-downloads.
-  `--force` bypasses the archive. If an archive entry no longer has its
-  expected output file (deleted/moved/interrupted run), it is treated as
+  `--force` re-downloads despite the archive but still records the downloaded
+  entries, so a later normal run skips them. If an archive entry no longer has
+  its expected output file (deleted/moved/interrupted run), it is treated as
   stale: the line is removed atomically and the track is re-downloaded in the
   same run.
 - Playlists are processed **sequentially**; a per-track failure (removed
@@ -54,8 +55,10 @@ Python 3.11+ required (`tomllib`). Virtualenv lives at `.venv/`.
 **Implementation note (agreed):** two `yt_dlp.YoutubeDL` instances per run —
 a *metadata pass* without the archive (yt-dlp's `extract_info` returns `None`
 for archived URLs and silently drops archived playlist entries, which would
-hide tracks from the summary) and a *download pass* with the archive, using
-`process_ie_result` per entry so yt-dlp records the archive itself.
+hide tracks from the summary) and a *download pass* with the archive (under
+`--force` the current entries' ids are pre-forgotten so they re-download and
+are re-recorded), using `process_ie_result` per entry so yt-dlp records the
+archive itself.
 
 **Done when**
 
