@@ -69,3 +69,70 @@ class TestNestedBrackets:
         n = normalize_track("Song (Live]", "Artist")
         assert n.title == "Song (Live]"
         assert n.artist == "Artist"
+
+
+class TestFeatureConnectorEdges:
+    """Bug 1 regression tests: lone names and connector handling."""
+
+    def test_lone_x_feature_kept(self):
+        n = normalize_track("Song (feat. X)", "Main Artist")
+        assert n.title == "Song"
+        assert n.artist == "Main Artist feat. X"
+
+    def test_x_connector_between_names_splits(self):
+        n = normalize_track("Song (feat. A x B)", "Main Artist")
+        assert n.title == "Song"
+        assert n.artist == "Main Artist feat. A, B"
+
+    def test_lone_x_before_ampersand_kept(self):
+        n = normalize_track("Song (feat. X & Y)", "Main Artist")
+        assert n.title == "Song"
+        assert n.artist == "Main Artist feat. X, Y"
+
+    def test_lone_and_feature_kept(self):
+        n = normalize_track("Song (feat. And)", "Main Artist")
+        assert n.title == "Song"
+        assert n.artist == "Main Artist feat. And"
+
+    def test_lone_vs_feature_kept(self):
+        n = normalize_track("Song (feat. Vs)", "Main Artist")
+        assert n.title == "Song"
+        assert n.artist == "Main Artist feat. Vs"
+
+    def test_vs_connector_between_names_splits(self):
+        n = normalize_track("Song (feat. A vs. B)", "Main Artist")
+        assert n.title == "Song"
+        assert n.artist == "Main Artist feat. A, B"
+
+    def test_leading_with_in_band_name_not_canonicalized(self):
+        n = normalize_track("Song", "With Confidence")
+        assert n.title == "Song"
+        assert n.artist == "With Confidence"
+
+    def test_ft_separator_canonicalized(self):
+        n = normalize_track("Song", "A ft. B")
+        assert n.title == "Song"
+        assert n.artist == "A feat. B"
+
+    def test_artist_name_ending_in_ft_unchanged(self):
+        # "Swift" contains "ft" but must not be canonicalized.
+        n = normalize_track("Song", "Swift")
+        assert n.title == "Song"
+        assert n.artist == "Swift"
+
+    def test_artist_name_aft_unchanged(self):
+        # "Aft" looks like "A" + "ft" but is a single name.
+        n = normalize_track("Song", "Aft")
+        assert n.title == "Song"
+        assert n.artist == "Aft"
+
+    def test_featuring_separator_canonicalized(self):
+        n = normalize_track("Song", "A featuring B")
+        assert n.artist == "A feat. B"
+
+    def test_no_empty_feature_names_from_edge_connectors(self):
+        # Trailing/leading connectors must not yield empty names.
+        n = normalize_track("Song (feat. A,)", "Main Artist")
+        assert n.artist == "Main Artist feat. A"
+        n2 = normalize_track("Song (feat. , B)", "Main Artist")
+        assert n2.artist == "Main Artist feat. B"
