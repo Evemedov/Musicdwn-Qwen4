@@ -7,6 +7,7 @@ from musicdwn.providers.parsing import (
     classify_text,
     has_lrc_timestamps,
     lyrics_from_lrc,
+    lyrics_from_text,
     parse_lrc,
     parse_tlayered,
     parse_ttml,
@@ -54,6 +55,49 @@ TLAYERED_SAMPLE = (
     '{"txt":"world\\n","ss":{"start":1400,"dur":500}},'
     '{"txt":"Next line","ss":{"start":2000,"dur":900}}]'
 )
+
+# Unison (Better Lyrics) dialect per PROGRESS.md §2: W3C default TTML
+# namespace, itunes:timing="Word", composer:/itunes: attributes, word-level
+# <span begin=... end=...> inside <p> lines with clock-format timestamps.
+UNISON_TTML_SAMPLE = """<?xml version="1.0" encoding="UTF-8"?>
+<tt xmlns="http://www.w3.org/ns/ttml"
+    xmlns:itunes="http://music.apple.com/lyric-ttml-internal"
+    xmlns:composer="https://music.apple.com/composer"
+    itunes:timing="Word"
+    itunes:provider="Unison">
+  <body>
+    <div>
+      <p begin="00:00:08.120" end="00:00:13.400">
+        <span begin="00:00:08.120" end="00:00:08.640" composer:role="lead">Open</span>
+        <span begin="00:00:08.640" end="00:00:08.920">up</span>
+        <span begin="00:00:08.920" end="00:00:09.200">your</span>
+        <span begin="00:00:09.200" end="00:00:09.860">eyes</span>
+      </p>
+      <p begin="00:00:13.400" end="00:00:18.900">
+        <span begin="00:00:13.400" end="00:00:13.700">And</span>
+        <span begin="00:00:13.700" end="00:00:14.100">we'll</span>
+        <span begin="00:00:14.100" end="00:00:14.400">be</span>
+        <span begin="00:00:14.400" end="00:00:15.100">free</span>
+      </p>
+    </div>
+  </body>
+</tt>"""
+
+# Unison plain-LRC payload (format="lrc" sheets).
+UNISON_LRC_SAMPLE = "[00:10.00]Line one\n[00:20.50]Line two"
+
+# Unison line-only TTML (itunes:timing="Line", no word spans).
+UNISON_TTML_LINE_SAMPLE = """<?xml version="1.0" encoding="UTF-8"?>
+<tt xmlns="http://www.w3.org/ns/ttml"
+    xmlns:itunes="http://music.apple.com/lyric-ttml-internal"
+    itunes:timing="Line">
+  <body>
+    <div>
+      <p begin="00:00:02.000" end="00:00:05.000">Just a line</p>
+      <p begin="00:00:05.000" end="00:00:09.000">Another line</p>
+    </div>
+  </body>
+</tt>"""
 
 
 class TestLrc:
@@ -157,3 +201,67 @@ class TestEnhancedLrcRendering:
                         lines=[LyricsLine(0.0, text="line one\nline two")])
         assert lyrics.to_lrc() == "line one\nline two"
         assert lyrics.to_plain() == "line one\nline two"
+
+
+class TestUnisonFixtures:
+    """Unison TTML/LRC dialect fixtures (PROGRESS.md §2 probe facts)."""
+
+    def test_unison_ttml_word_synced(self):
+        lyrics = parse_ttml(UNISON_TTML_SAMPLE, provider="unison")
+        assert lyrics is not None
+        assert lyrics.type == LyricsType.WORD
+        assert lyrics.provider == "unison"
+        assert len(lyrics.lines) == 2
+
+        first = lyrics.lines[0]
+        assert first.start == 8.12
+        assert first.end == 13.4
+        assert first.text == "Open up your eyes"
+        assert first.words is not None
+        assert [w.text for w in first.words] == \
+            ["Open", "up", "your", "eyes"]
+        assert [(w.start, w.end) for w in first.words] == [
+            (8.12, 8.64), (8.64, 8.92), (8.92, 9.2), (9.2, 9.86),
+        ]
+
+        second = lyrics.lines[1]
+        assert second.start == 13.4
+        assert second.end == 18.9
+        assert second.text == "And we'll be free"
+        assert second.words is not None
+        assert [w.text for w in second.words] == \
+            ["And", "we'll", "be", "free"]
+        assert second.words[0].start == 13.4
+        assert second.words[-1].end == 15.1
+
+    def test_unison_lrc_payload_is_synced(self):
+        lyrics = lyrics_from_text(UNISON_LRC_SAMPLE, "unison")
+        assert lyrics is not None
+        assert lyrics.type == LyricsType.SYNCED
+        assert lyrics.provider == "unison"
+        assert len(lyrics.lines) == 2
+        assert lyrics.lines[0].start == 10.0
+        assert lyrics.lines[0].text == "Line one"
+        assert lyrics.lines[1].start == 20.5
+        assert lyrics.lines[1].text == "Line two"
+
+    def test_unison_line_only_ttml_is_synced(self):
+        lyrics = parse_ttml(UNISON_TTML_LINE_SAMPLE, provider="unison")
+        assert lyrics is not None
+        assert lyrics.type == LyricsType.SYNCED
+        assert [line.text for line in lyrics.lines] == \
+            ["Just a line", "Another line"]
+        assert all(not line.words for line in lyrics.lines)
+
+    def test_unison_word_ttml_roundtrips_through_enhanced_lrc(self):
+        # What actually gets embedded: enhanced LRC must keep the words.
+        lyrics = parse_ttml(UNISON_TTML_SAMPLE, provider="unison")
+        assert lyrics is not None
+        rendered = lyrics.to_lrc()
+        assert "[00:08.12]" in rendered
+        assert "<00:08.12>Open" in rendered
+        again = lyrics_from_text(rendered, "unison")
+        assert again is not None
+        assert again.type == LyricsType.WORD
+        assert [line.text for line in again.lines] == \
+            [line.text for line in lyrics.lines]

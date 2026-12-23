@@ -136,11 +136,15 @@ values are kept for filenames and display:
 
 ### 2.5 Providers (order configurable)
 
-Default order: `ytmusic → lrcred → lrclib → kugou → netease`
+Default order: `ytmusic → lrcred → lrclib → unison → kugou → netease`
 (config `providers.order`, `--provider` flags, or `MUSICDWN_PROVIDERS`).
 `spotify` is opt-in only via explicit `--provider spotify` / config; it is
-not in the default order. Unknown provider names are configuration errors;
-duplicates are removed while preserving the first occurrence.
+not in the default order.  `unison` is keyless — no auth or settings, it is
+simply listed by name — but `--provider`, `MUSICDWN_PROVIDERS` and the
+config `order` **replace** the whole order, so a custom override must list
+`unison` explicitly if it is wanted.  Unknown provider names are
+configuration errors; duplicates are removed while preserving the first
+occurrence.
 
 | Provider   | Mechanism                                                        | Notes |
 |------------|------------------------------------------------------------------|-------|
@@ -148,6 +152,7 @@ duplicates are removed while preserving the first occurrence.
 | ytmusic    | `ytmusicapi` — resolves the known source video id directly (`get_watch_playlist` → `get_lyrics`) | falls back to metadata search when the source lookup fails or has no lyrics |
 | lrcred    | `lrc.red` — TTML **word-level** sync                             | custom contact User-Agent required; ISRC-based; transient failures are not cached |
 | lrclib     | v2 API (`/api/v2/search`, `/api/get/<id>`)                       | plain + LRC; query is passed raw so httpx encodes it once |
+| unison     | HTTPS lyrics API (`unison.betterlyrics.org/lyrics`), no auth     | community DB (Unison / Better Lyrics); partial coverage — 404 = no sheet, 503 = pending, both treated as "no match" (not provider failures); keyless/no config; one request returns the whole sheet (lyrics + attribution) |
 | kugou      | HTTPS search API + lyric download                                | keyword + hash lookup; base64 lyric content decoded |
 | netease    | search + lyric-by-id                                             | search frequently blocked (-462/encrypted); lyric-by-id works |
 
@@ -165,6 +170,9 @@ run.
 - [x] `lrcred` yields word-synced lyrics for a known ISRC (acceptance #2).
 - [x] kugou/netease blocked responses degrade gracefully (no exceptions
       escape to the CLI).
+- [x] `unison` yields word-synced lyrics for a known sheet (live E2E:
+      Justice – "Explorer") and degrades gracefully on 404/503 (no crash,
+      no spurious `Provider issues:` entry).
 
 ### 2.6 Embedding
 
@@ -188,6 +196,20 @@ run.
   extended attribute `user.musicdwn.sidecar=1`; on re-runs an `.lrc` counts
   only if it parses as timestamped LRC and a `.txt` only if it is non-empty
   and marked, so unrelated text files are not mistaken for lyrics.
+- **Attribution (`LYRICS_SOURCE`)**: when embedded lyrics carry attribution
+  (Unison / Better Lyrics sheets must be credited), metadata mode writes a
+  `LYRICS_SOURCE` tag beside `LYRICS`. The value comes from a single shared
+  renderer (`render_attribution`): base `Unison (Better Lyrics)`, then
+  ` — submitted by <displayName> (<curatorUrl>)` (omitted when there is no
+  submitter) and ` — <songUrl>` (omitted when there is no video id).
+  Per-container mapping: opus → `LYRICS_SOURCE` Vorbis comment; mp3 →
+  `TXXX` desc `LYRICS_SOURCE` (text, **not** `WXXX`); m4a → freeform atom
+  `----:com.apple.iTunes:LYRICS_SOURCE` (UTF-8). The tag is read back and
+  compared exactly — missing or corrupted fails like a lyrics read-back
+  failure. A pre-existing `LYRICS_SOURCE` is removed before writing, so a
+  re-embed without attribution cleanly drops a stale tag. Sidecar mode
+  writes no attribution tag, and `LYRICS_SOURCE` alone never counts as
+  lyrics for skip/backfill purposes.
 
 After embedding, a **readback verification** runs (mutagen re-open; sidecar
 content re-read; `ffprobe` on the container) so a corrupt write is reported
@@ -202,6 +224,9 @@ Descriptive tags and cover art are written separately from lyrics — see
       (acceptance #1 and #2 include this).
 - [x] m4a round-trip does not corrupt the file (ffprobe still parses it).
 - [x] Sidecar mode produces a parseable `.lrc`/`.txt`.
+- [x] `LYRICS_SOURCE` attribution written + read-back exact in opus, mp3
+      and m4a; stale tag removed on re-embed without attribution; sidecar
+      mode writes none (offline unit tests).
 
 ### 2.7 File metadata (tags + cover art)
 
@@ -432,6 +457,14 @@ empty → exercises the `Artist - Title` split and decoration stripping).
     if the attribute is lost (e.g. copied by a tool that drops xattrs) the
     sidecar may not be counted as existing lyrics. `.lrc` sidecars are
     validated by parsing instead of relying on the attribute.
+19. **Unison coverage is partial** (community DB): tracks will legitimately
+    still report `lyrics: not found` — success-with-caveat (limitation 3),
+    not a regression. Service etiquette: contact User-Agent (already the
+    default), polite rate limiting (`min_interval = 2.0`, ≤ ~0.5 req/s), and
+    credit via the embedded `LYRICS_SOURCE` tag only (sidecar mode carries
+    no attribution). The endpoint is undocumented and may change under bot
+    protection, but the provider is isolated and degrades gracefully
+    (404/503 = no match, never a crash).
 
 ---
 
@@ -447,10 +480,10 @@ musicdwn/
   embed.py               # tag/sidecar writers, readback verification
   metadata.py            # track tags + cover art writers, backfill-safe
   providers/
-    models.py            # Lyrics, LyricsType, TrackMatch
+    models.py            # Lyrics, LyricsType, TrackMatch, LyricsAttribution
     base.py              # Provider base: throttle, retry, backoff
     parsing.py           # LRC / TTML / tlayered parsers
-    spotify.py ytmusic.py lrcred.py lrclib.py kugou.py netease.py
+    spotify.py ytmusic.py lrcred.py lrclib.py unison.py kugou.py netease.py
     __init__.py          # REGISTRY + find_lyrics (strict priority)
 tests/                   # normalize, parsing, priority, metadata (pytest);
                          # test_e2e_tags.py opt-in via MUSICDWN_E2E=1

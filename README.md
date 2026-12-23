@@ -94,7 +94,7 @@ duration_tolerance = 10
 [providers]
 # Default order (shown here; customize to re-rank providers).
 # `spotify` is experimental and opt-in only — add it explicitly if desired.
-order = ["ytmusic", "lrcred", "lrclib", "kugou", "netease"]
+order = ["ytmusic", "lrcred", "lrclib", "unison", "kugou", "netease"]
 ```
 
 Invalid TOML types, negative or non-finite `duration_tolerance`, and
@@ -113,22 +113,32 @@ line-synced, then plain — the first provider yielding that type wins.
 Matches whose duration differs from the audio by more than
 `--duration-tolerance` seconds are skipped (official vs. live version), and
 unrelated title/artist candidates are filtered out. Default order:
-`ytmusic → lrcred → lrclib → kugou → netease`.
+`ytmusic → lrcred → lrclib → unison → kugou → netease`.
 
 | Provider | Needs | Notes |
 | --- | --- | --- |
 | lrcred | — | public; best word-synced coverage (`lrc.red`) |
 | lrclib | — | public |
+| unison | — | keyless; community DB (Unison / Better Lyrics); coverage is partial, so `lyrics: not found` stays legitimate for many tracks |
 | kugou | — | public; Chinese catalogue, occasionally unreachable |
 | netease | — | public; some tracks region-blocked |
 | ytmusic | `pip install ytmusicapi` | YouTube Music's own lyrics; falls back to metadata search |
 | spotify | — | experimental scraping, **opt-in only**; expected to break at times |
 
+`unison` needs no configuration — listing it by name is all it takes.
+`--provider`, `MUSICDWN_PROVIDERS` and the config `order` **replace** the
+whole provider order, so a custom override must list `unison` explicitly if
+you want it.
+
 Word-synced lyrics are embedded as **enhanced LRC** (one timestamp per word);
 after writing, lyrics are read back and verified — a failed verification
-exits non-zero. Sidecar writes are atomic and remove the opposite
-`.lrc`/`.txt` suffix; `.txt` sidecars carry a `user.musicdwn.sidecar`
-extended attribute so unrelated text files are not counted as lyrics.
+exits non-zero. When embedded lyrics carry attribution (e.g. Unison's
+community sheets), a `LYRICS_SOURCE` tag is written in metadata mode as well
+(opus Vorbis comment, mp3 `TXXX`, m4a freeform atom) and read back verified
+exactly; sidecar mode stays clean — no tag is written. Sidecar writes are
+atomic and remove the opposite `.lrc`/`.txt` suffix; `.txt` sidecars carry a
+`user.musicdwn.sidecar` extended attribute so unrelated text files are not
+counted as lyrics.
 
 ## Metadata
 
@@ -145,7 +155,8 @@ tags.
 .venv/bin/python -m pytest tests/ -q
 ```
 
-The end-to-end tag read-back test is network-gated; opt in with `MUSICDWN_E2E=1`.
+The end-to-end tag read-back and Unison lyrics tests are network-gated; opt
+in with `MUSICDWN_E2E=1`.
 
 ---
 

@@ -126,3 +126,29 @@ class TestVersionOption:
         assert result.exit_code == 2
         assert __version__ not in result.output
         assert captured["outtmpl"] == "--version"
+
+
+class TestUnisonProviderConfig:
+    """``unison`` is a valid provider name via REGISTRY (PROGRESS.md T9)."""
+
+    def test_build_config_accepts_unison(self):
+        cfg = build_config(providers=["unison"])
+        assert cfg.provider_order == ["unison"]
+
+    def test_toml_order_with_unison_dedupes(self, tmp_path):
+        path = _write(
+            tmp_path,
+            '[providers]\norder = ["lrclib", "unison", "lrclib"]\n')
+        cfg = build_config(path)
+        assert cfg.provider_order == ["lrclib", "unison"]
+
+    def test_env_providers_with_unison(self, monkeypatch):
+        monkeypatch.setenv("MUSICDWN_PROVIDERS", "unison,lrclib")
+        cfg = build_config()
+        assert cfg.provider_order == ["unison", "lrclib"]
+
+    def test_default_order_includes_unison(self):
+        # Default config (no file, no env, no CLI) uses DEFAULT_ORDER.
+        cfg = build_config()
+        assert cfg.provider_order == ["ytmusic", "lrcred", "lrclib",
+                                      "unison", "kugou", "netease"]
