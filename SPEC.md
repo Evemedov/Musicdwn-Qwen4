@@ -216,7 +216,9 @@ run.
 
 After embedding, a **readback verification** runs (mutagen re-open; sidecar
 content re-read; `ffprobe` on the container) so a corrupt write is reported
-as a failure, not silently accepted.
+as a failure, not silently accepted. Empty or whitespace-only lyric payloads
+are rejected before any write (both modes) and never count as present lyrics
+on read-back.
 
 Descriptive tags and cover art are written separately from lyrics — see
 §2.7; the two coexist in the same file.
