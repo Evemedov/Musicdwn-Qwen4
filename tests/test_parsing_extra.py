@@ -135,3 +135,23 @@ class TestLrcOverflowSeconds:
         line = lyrics.lines[0]
         assert [w.text for w in line.words] == ["word"]
         assert line.words[0].start == 60.5
+
+
+class TestLrcMultiTimestampLines:
+    """Bug 4: multi-timestamp LRC lines like [00:01.00][00:30.00]chorus
+    used to keep only the last timestamp's line."""
+
+    def test_two_leading_timestamps_share_body(self):
+        lines = parse_lrc("[00:01.00][00:30.00]chorus")
+        assert [(line.start, line.text) for line in lines] == [
+            (1.0, "chorus"), (30.0, "chorus")]
+
+    def test_three_leading_timestamps_share_body(self):
+        lines = parse_lrc("[00:01.00][00:30.00][01:00.00]chorus")
+        assert [(line.start, line.text) for line in lines] == [
+            (1.0, "chorus"), (30.0, "chorus"), (60.0, "chorus")]
+
+    def test_multi_timestamp_line_keeps_order_among_lines(self):
+        lines = parse_lrc("[00:01.00][00:30.00]chorus\n[00:45.00]verse")
+        assert [(line.start, line.text) for line in lines] == [
+            (1.0, "chorus"), (30.0, "chorus"), (45.0, "verse")]

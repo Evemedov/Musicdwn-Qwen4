@@ -72,6 +72,23 @@ def parse_lrc(text: str) -> list[LyricsLine]:
         stamps = list(_LRC_MULTI_RE.finditer(stripped))
         if not stamps:
             continue
+        # Detect the maximal run of consecutive leading timestamps: stamps
+        # at offset 0 whose start equals the previous stamp's end.
+        run_end = 0
+        while (run_end < len(stamps) and stamps[run_end].start() == (
+                stamps[run_end - 1].end() if run_end > 0 else 0)):
+            run_end += 1
+        if run_end >= 2:
+            # Multi-timestamp line: every stamp in the run shares the body
+            # that follows the LAST stamp in the run.
+            body = stripped[stamps[run_end - 1].end():].strip()
+            if body:
+                for stamp in stamps[:run_end]:
+                    minutes = int(stamp.group(1))
+                    seconds = float(stamp.group(2))
+                    start = minutes * 60 + seconds
+                    lines.append(LyricsLine(start=start, end=None, text=body))
+            continue
         for i, stamp in enumerate(stamps):
             minutes = int(stamp.group(1))
             seconds = float(stamp.group(2))
