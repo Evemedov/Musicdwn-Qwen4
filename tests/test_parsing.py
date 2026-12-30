@@ -2,13 +2,20 @@
 
 import textwrap
 
-from musicdwn.providers.models import Lyrics, LyricsLine, LyricsType, LyricsWord
+from musicdwn.providers.models import (
+    Lyrics,
+    LyricsLine,
+    LyricsType,
+    LyricsWord,
+    join_words,
+)
 from musicdwn.providers.parsing import (
     classify_text,
     has_lrc_timestamps,
     lyrics_from_lrc,
     lyrics_from_text,
     parse_lrc,
+    parse_lyricsfile,
     parse_tlayered,
     parse_ttml,
     parse_ttml_time,
@@ -98,6 +105,49 @@ UNISON_TTML_LINE_SAMPLE = """<?xml version="1.0" encoding="UTF-8"?>
     </div>
   </body>
 </tt>"""
+
+# Lyricsfile (v1.0) word-synced sample modelled on a real lrclib record.
+LYRICSFILE_WORD_SAMPLE = """\
+version: '1.0'
+metadata:
+  title: I'll Always Kill Myself Too Late
+  artist: Reclaimant of Life
+  album: Reclaimant of Life
+  duration_ms: 230000
+  language: en
+  instrumental: false
+lines:
+- text: Starting my car in the cold, stormy winter
+  start_ms: 25640
+  end_ms: 28380
+  words:
+  - text: 'Starting '
+    start_ms: 25640
+    end_ms: 26220
+  - text: 'my '
+    start_ms: 26220
+    end_ms: 26420
+  - text: winter
+    start_ms: 28020
+- text: Just got an e-mail, they just raised my rent again
+  start_ms: 50970
+  end_ms: 53930
+  words:
+  - text: 'Just '
+    start_ms: 50970
+  - text: 'got '
+    start_ms: 51190
+  - text: 'an '
+    start_ms: 51570
+  - text: e-
+    start_ms: 51830
+  - text: 'mail, '
+    start_ms: 51970
+  - text: again
+    start_ms: 53290
+plain: |-
+  Starting my car in the cold, stormy winter
+"""
 
 
 class TestLrc:
@@ -265,3 +315,152 @@ class TestUnisonFixtures:
         assert again.type == LyricsType.WORD
         assert [line.text for line in again.lines] == \
             [line.text for line in lyrics.lines]
+
+
+class TestLyricsfile:
+    def test_word_synced(self):
+        lyrics = parse_lyricsfile(LYRICSFILE_WORD_SAMPLE)
+        assert lyrics is not None
+        assert lyrics.type == LyricsType.WORD
+        assert lyrics.provider == "lrclib"
+        assert len(lyrics.lines) == 2
+
+    def test_line_timings(self):
+        lyrics = parse_lyricsfile(LYRICSFILE_WORD_SAMPLE)
+        assert lyrics is not None
+        assert lyrics.lines[0].start == 25.64
+        assert lyrics.lines[0].end == 28.38
+        assert lyrics.lines[1].start == 50.97
+        assert lyrics.lines[1].end == 53.93
+
+    def test_word_text_and_timings(self):
+        lyrics = parse_lyricsfile(LYRICSFILE_WORD_SAMPLE)
+        assert lyrics is not None
+        first = lyrics.lines[0]
+        assert first.words is not None
+        assert [w.text for w in first.words] == ["Starting", "my", "winter"]
+        assert [(w.start, w.end) for w in first.words] == [
+            (25.64, 26.22), (26.22, 26.42), (28.02, None),
+        ]
+        assert first.words[-1].end is None
+
+        second = lyrics.lines[1]
+        assert second.words is not None
+        assert [w.text for w in second.words] == [
+            "Just", "got", "an", "e-", "mail,", "again",
+        ]
+        assert [(w.start, w.end) for w in second.words] == [
+            (50.97, None), (51.19, None), (51.57, None),
+            (51.83, None), (51.97, None), (53.29, None),
+        ]
+
+    def test_no_space_before_glued_fragment(self):
+        lyrics = parse_lyricsfile(LYRICSFILE_WORD_SAMPLE)
+        assert lyrics is not None
+        second = lyrics.lines[1]
+        assert second.words is not None
+        by_text = {w.text: w for w in second.words}
+        assert by_text["mail,"].no_space_before is True
+        assert by_text["Just"].no_space_before is False
+        assert by_text["got"].no_space_before is False
+        assert by_text["an"].no_space_before is False
+        assert by_text["e-"].no_space_before is False
+        assert by_text["again"].no_space_before is False
+        first = lyrics.lines[0]
+        assert first.words is not None
+        assert [w.no_space_before for w in first.words] == [False, False, False]
+
+    def test_line_text_is_join_of_words(self):
+        lyrics = parse_lyricsfile(LYRICSFILE_WORD_SAMPLE)
+        assert lyrics is not None
+        for line in lyrics.lines:
+            assert line.words is not None
+            assert line.text == join_words(line.words)
+        assert lyrics.lines[0].text == \
+            "Starting my winter"
+        assert lyrics.lines[1].text == \
+            "Just got an e-mail, again"
+
+    def test_to_lrc_inline_stamps_and_roundtrip(self):
+        lyrics = parse_lyricsfile(LYRICSFILE_WORD_SAMPLE)
+        assert lyrics is not None
+        rendered = lyrics.to_lrc()
+        assert "[00:25.64]" in rendered
+        assert "<00:25.64>Starting" in rendered
+        assert "<00:51.83>e-" in rendered
+        assert "<00:51.97>mail," in rendered
+        again = lyrics_from_text(rendered, "lrclib")
+        assert again is not None
+        assert again.type == LyricsType.WORD
+        assert again.provider == "lrclib"
+        assert [line.text for line in again.lines] == \
+            [line.text for line in lyrics.lines]
+
+    def test_line_only_is_synced(self):
+        lyrics = parse_lyricsfile(textwrap.dedent("""\
+            version: '1.0'
+            metadata:
+              instrumental: false
+            lines:
+            - text: Just a line
+              start_ms: 1000
+              end_ms: 4000
+            - text: Another line
+              start_ms: 4000
+              end_ms: 8000
+            """))
+        assert lyrics is not None
+        assert lyrics.type == LyricsType.SYNCED
+        assert lyrics.lines[0].start == 1.0
+        assert lyrics.lines[0].end == 4.0
+        assert lyrics.lines[0].text == "Just a line"
+        assert lyrics.lines[1].start == 4.0
+        assert lyrics.lines[1].end == 8.0
+        assert all(not line.words for line in lyrics.lines)
+
+    def test_plain_only_is_plain(self):
+        lyrics = parse_lyricsfile(textwrap.dedent("""\
+            version: '1.0'
+            metadata:
+              instrumental: false
+            plain: |-
+              Just a plain line
+            """))
+        assert lyrics is not None
+        assert lyrics.type == LyricsType.PLAIN
+        assert lyrics.provider == "lrclib"
+        assert [line.text for line in lyrics.lines] == ["Just a plain line"]
+
+    def test_instrumental_is_none(self):
+        sample = LYRICSFILE_WORD_SAMPLE.replace(
+            "instrumental: false", "instrumental: true")
+        assert parse_lyricsfile(sample) is None
+
+    def test_invalid_yaml_is_none(self):
+        assert parse_lyricsfile("version: [unclosed") is None
+
+    def test_non_mapping_is_none(self):
+        assert parse_lyricsfile("- just\n- a\n- list") is None
+        assert parse_lyricsfile("just a string") is None
+
+    def test_unknown_or_missing_version_is_none(self):
+        sample = LYRICSFILE_WORD_SAMPLE.replace(
+            "version: '1.0'", "version: '2.0'")
+        assert parse_lyricsfile(sample) is None
+        assert parse_lyricsfile(textwrap.dedent("""\
+            metadata:
+              instrumental: false
+            plain: |-
+              Just a plain line
+            """)) is None
+
+    def test_missing_lines_and_plain_is_none(self):
+        assert parse_lyricsfile(textwrap.dedent("""\
+            version: '1.0'
+            metadata:
+              instrumental: false
+            """)) is None
+
+    def test_empty_is_none(self):
+        assert parse_lyricsfile("") is None
+        assert parse_lyricsfile("   \n") is None
