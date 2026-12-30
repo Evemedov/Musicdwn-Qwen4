@@ -395,8 +395,13 @@ empty → exercises the `Artist - Title` split and decoration stripping).
 
 - `pytest tests/` — all unit tests green (normalization, parsers, priority,
   metadata/tagging).
-- Opt-in network test: `MUSICDWN_E2E=1 pytest tests/test_e2e_tags.py`
-  proves a real download lands with full tags + cover art.
+- Opt-in network tests (`MUSICDWN_E2E=1`): `tests/test_e2e_tags.py` proves a
+  real download lands with full tags + cover art;
+  `tests/test_e2e_providers.py` proves per-provider lyrics discovery and
+  embedding (lrcred line-/word-synced, lrclib line-/word-synced, ytmusic
+  plain + a genuine not-found case; the ytmusic tests skip without the
+  optional `ytmusicapi`); `tests/test_e2e_unison.py` proves Unison
+  word-synced lyrics + attribution read-back.
 - Every produced file re-openable by mutagen; containers parse with ffprobe.
 
 ---
@@ -492,11 +497,12 @@ musicdwn/
     spotify.py ytmusic.py lrcred.py lrclib.py unison.py kugou.py netease.py
     __init__.py          # REGISTRY + find_lyrics (strict priority)
 tests/                   # normalize, parsing, priority, metadata (pytest);
-                         # test_e2e_tags.py opt-in via MUSICDWN_E2E=1
+                         # test_e2e_*.py opt-in via MUSICDWN_E2E=1
 musicdwn.example.toml    # documented config template
 musics/                  # default output (+ .musicdwn_archive.txt)
 SPEC.md                  # this file
 README.md                # quickstart
+BUGS.md                  # discovered provider bugs, deliberately unfixed
 ```
 
 ---
@@ -517,8 +523,9 @@ python -m venv .venv
 # Test suite (offline; all unit tests green = standing check, §3)
 .venv/bin/python -m pytest tests/ -q
 
-# Opt-in end-to-end test (real download; §3 standing checks)
-MUSICDWN_E2E=1 .venv/bin/python -m pytest tests/test_e2e_tags.py
+# Opt-in end-to-end tests (real downloads; §3 standing checks)
+MUSICDWN_E2E=1 .venv/bin/python -m pytest \
+    tests/test_e2e_tags.py tests/test_e2e_providers.py tests/test_e2e_unison.py
 ```
 
 ---

@@ -5,4 +5,5 @@ cookies.txt
 .pytest_cache/
 musicdwn.toml
 PROGRESS.md
+BUGS.md
 .opencode/
