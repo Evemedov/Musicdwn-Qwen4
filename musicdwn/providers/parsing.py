@@ -2,8 +2,8 @@
 
 Supported: standard LRC (``[mm:ss.xx]text``), enhanced LRC (nested
 ``<mm:ss.xx>word`` timestamps), W3C TTML as served by lrc.red (word-level
-``<span begin=...>`` inside ``<p>`` lines) and netease's ``tlayered``
-karaoke JSON.
+``<span begin=...>`` inside ``<p>`` lines), netease's ``tlayered``
+karaoke JSON, and Lyricsfile YAML (v1.0) as served by lrclib.
 """
 
 from __future__ import annotations
@@ -14,6 +14,8 @@ import math
 import re
 from typing import Optional
 from xml.etree import ElementTree
+
+import yaml
 
 from .models import Lyrics, LyricsLine, LyricsType, LyricsWord, join_words
 
@@ -188,6 +190,103 @@ def lyrics_from_text(text: str, provider: str) -> Optional[Lyrics]:
         provider=provider,
         lines=[LyricsLine(start=0.0, text=text.strip())],
     )
+
+
+def _ms_to_seconds(value: object) -> Optional[float]:
+    """Convert a millisecond timestamp to seconds, or ``None`` if invalid."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    if not math.isfinite(value) or value < 0:
+        return None
+    return float(value) / 1000.0
+
+
+def parse_lyricsfile(text: str, provider: str = "lrclib") -> Optional[Lyrics]:
+    """Parse Lyricsfile YAML (v1.0) into :class:`Lyrics`.
+
+    Spec: https://github.com/tranxuanthang/lyricsfile/blob/main/SPECIFICATION.md
+    Timed ``lines`` with per-word timings yield ``LyricsType.WORD``; timed
+    lines without words yield ``SYNCED``; otherwise a non-empty ``plain``
+    block is parsed via :func:`lyrics_from_text`.  ``metadata.offset_ms``
+    is intentionally ignored (its semantics are unresolved in the spec).
+    """
+    if not isinstance(text, str) or not text.strip():
+        return None
+    try:
+        doc = yaml.safe_load(text)
+    except yaml.YAMLError as exc:
+        log.debug("Lyricsfile parse error: %s", exc)
+        return None
+    if not isinstance(doc, dict):
+        return None
+    if str(doc.get("version")) != "1.0":
+        log.debug("Lyricsfile: unsupported version %r", doc.get("version"))
+        return None
+    metadata = doc.get("metadata") or {}
+    if isinstance(metadata, dict) and metadata.get("instrumental"):
+        return None
+
+    raw_lines = doc.get("lines") or []
+    if not isinstance(raw_lines, list):
+        raw_lines = []
+    lines: list[LyricsLine] = []
+    for entry in raw_lines:
+        if not isinstance(entry, dict):
+            continue
+        line_start = _ms_to_seconds(entry.get("start_ms"))
+        if line_start is None:
+            continue
+        line_end = _ms_to_seconds(entry.get("end_ms"))
+        words: list[LyricsWord] = []
+        raw_words = entry.get("words") or []
+        if isinstance(raw_words, list):
+            prev_raw: Optional[str] = None
+            for w in raw_words:
+                if not isinstance(w, dict):
+                    continue
+                raw = w.get("text")
+                if not isinstance(raw, str) or not raw.strip():
+                    continue
+                w_start = _ms_to_seconds(w.get("start_ms"))
+                if w_start is None:
+                    continue
+                w_end = _ms_to_seconds(w.get("end_ms"))
+                no_space_before = (
+                    bool(words)
+                    and prev_raw is not None
+                    and not prev_raw[-1:].isspace()
+                    and not raw[:1].isspace()
+                )
+                words.append(LyricsWord(
+                    start=w_start,
+                    end=w_end,
+                    text=raw.strip(),
+                    no_space_before=no_space_before,
+                ))
+                prev_raw = raw
+        if words:
+            lines.append(LyricsLine(
+                start=line_start, end=line_end,
+                text=join_words(words), words=words,
+            ))
+        elif isinstance(entry.get("text"), str) and entry["text"].strip():
+            lines.append(LyricsLine(
+                start=line_start, end=line_end, text=entry["text"].strip(),
+            ))
+
+    if lines:
+        lyrics_type = (
+            LyricsType.WORD
+            if any(line.words for line in lines)
+            else LyricsType.SYNCED
+        )
+        lyrics = Lyrics(type=lyrics_type, provider=provider, lines=lines)
+        return None if lyrics.is_empty() else lyrics
+
+    plain = doc.get("plain")
+    if isinstance(plain, str) and plain.strip():
+        return lyrics_from_text(plain, provider)
+    return None
 
 
 _PLAIN_TIME_RE = re.compile(r"^(?:\d+(?:\.\d+)?|\.\d+)$")

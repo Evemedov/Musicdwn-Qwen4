@@ -154,7 +154,7 @@ occurrence.
 | spotify    | `open.spotify.com` web scraping                                  | **experimental, opt-in only, best-effort**; only relevant embedded track ids are returned |
 | ytmusic    | `ytmusicapi` — resolves the known source video id directly (`get_watch_playlist` → `get_lyrics`) | falls back to metadata search when the source lookup fails or has no lyrics |
 | lrcred    | `lrc.red` — TTML **word-level** sync                             | custom contact User-Agent required; ISRC-based; transient failures are not cached |
-| lrclib     | v2 API (`/api/v2/search`, `/api/get/<id>`)                       | plain + LRC; query is passed raw so httpx encodes it once |
+| lrclib     | v2 API (`/api/v2/search`, `/api/get/<id>`)                       | plain + LRC + word-synced via Lyricsfile (`hasWordSync`/`lyricsfile`); query is passed raw so httpx encodes it once |
 | unison     | HTTPS lyrics API (`unison.betterlyrics.org/lyrics`), no auth     | community DB (Unison / Better Lyrics); partial coverage — 404 = no sheet, 503 = pending, both treated as "no match" (not provider failures); keyless/no config; one request returns the whole sheet (lyrics + attribution) |
 | kugou      | HTTPS search API + lyric download                                | keyword + hash lookup; base64 lyric content decoded |
 | netease    | search + lyric-by-id                                             | search frequently blocked (-462/encrypted); lyric-by-id works |
