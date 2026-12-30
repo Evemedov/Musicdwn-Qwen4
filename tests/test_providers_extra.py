@@ -28,6 +28,25 @@ def _mock_client(provider: Provider, handler) -> None:
     provider._client = httpx.Client(transport=httpx.MockTransport(handler))
 
 
+# Small word-synced Lyricsfile (v1.0) sample for lrclib provider tests.
+LRCLIB_LYRICSFILE_WORD_SAMPLE = """\
+version: '1.0'
+metadata:
+  title: Song
+  artist: Artist
+  instrumental: false
+lines:
+- text: Hello world
+  start_ms: 1000
+  end_ms: 2000
+  words:
+  - text: 'Hello '
+    start_ms: 1000
+    end_ms: 1400
+  - text: world
+    start_ms: 1400
+"""
+
 class TestQueryEncoding:
     def test_lrclib_encodes_query_once(self):
         provider = LrcLibProvider({})
@@ -404,3 +423,84 @@ class TestUnisonRegistry:
         finally:
             for provider in providers:
                 provider.close()
+
+
+class TestLrcLibLyricsfile:
+    def test_word_synced_lyricsfile_preferred_over_lrc_and_plain(self):
+        provider = LrcLibProvider({})
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(200, json={
+                "hasWordSync": True,
+                "lyricsfile": LRCLIB_LYRICSFILE_WORD_SAMPLE,
+                "syncedLyrics": "[00:01.00]Hello world",
+                "plainLyrics": "Hello world",
+            })
+
+        _mock_client(provider, handler)
+        match = TrackMatch(provider="lrclib", external_id="1",
+                           title="Song", artist="Artist")
+        lyrics = provider.fetch_lyrics(match)
+        assert lyrics is not None
+        assert lyrics.type == LyricsType.WORD
+        assert lyrics.provider == "lrclib"
+        assert lyrics.lines[0].start == 1.0
+        assert lyrics.lines[0].end == 2.0
+        assert lyrics.lines[0].text == "Hello world"
+        assert lyrics.lines[0].words is not None
+        assert [w.text for w in lyrics.lines[0].words] == ["Hello", "world"]
+        assert [(w.start, w.end) for w in lyrics.lines[0].words] == [
+            (1.0, 1.4), (1.4, None),
+        ]
+
+    def test_malformed_lyricsfile_falls_back_to_synced(self):
+        provider = LrcLibProvider({})
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(200, json={
+                "hasWordSync": True,
+                "lyricsfile": "version: [unclosed",
+                "syncedLyrics": "[00:01.00]First\n[00:02.00]Second",
+                "plainLyrics": "First\nSecond",
+            })
+
+        _mock_client(provider, handler)
+        match = TrackMatch(provider="lrclib", external_id="1",
+                           title="Song", artist="Artist")
+        lyrics = provider.fetch_lyrics(match)
+        assert lyrics is not None
+        assert lyrics.type == LyricsType.SYNCED
+        assert [line.text for line in lyrics.lines] == ["First", "Second"]
+
+    def test_word_synced_lrclib_wins_over_earlier_line_synced_provider(self):
+        # lrcred (line-synced only) listed before lrclib: strict type
+        # priority still returns lrclib's WORD result.
+        lrcred = _StaticProvider("line-synced", LyricsType.SYNCED)
+        lrcred.name = "lrcred"
+        lrclib = LrcLibProvider({})
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            if request.url.path == "/api/v2/search":
+                return httpx.Response(200, json=[{
+                    "id": 1,
+                    "trackName": "Song",
+                    "artistName": "Artist",
+                    "albumName": "Album",
+                    "duration": 100,
+                }])
+            assert request.url.path == "/api/get/1"
+            return httpx.Response(200, json={
+                "hasWordSync": True,
+                "lyricsfile": LRCLIB_LYRICSFILE_WORD_SAMPLE,
+                "syncedLyrics": "[00:01.00]Hello world",
+                "plainLyrics": "Hello world",
+            })
+
+        _mock_client(lrclib, handler)
+        result = find_lyrics("Song", "Artist", None, 100.0, [lrcred, lrclib])
+        assert result is not None
+        assert result.type == LyricsType.WORD
+        assert result.provider == "lrclib"
+        assert lrcred.fetch_calls == 1
+        assert result.lines[0].words is not None
+        assert [w.text for w in result.lines[0].words] == ["Hello", "world"]

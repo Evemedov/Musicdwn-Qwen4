@@ -13,8 +13,9 @@ import logging
 import math
 import re
 from typing import Optional
-import yaml
 from xml.etree import ElementTree
+
+import yaml
 
 from .models import Lyrics, LyricsLine, LyricsType, LyricsWord, join_words
 

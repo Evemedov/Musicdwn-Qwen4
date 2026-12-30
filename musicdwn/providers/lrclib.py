@@ -1,12 +1,14 @@
 """lrclib.net provider (v2 API: search tracks first, then fetch lyrics).
 
-Provides plain and LRC (line-synced) lyrics.  The API asks clients to send an
+Provides plain, LRC (line-synced), and word-synced lyrics via Lyricsfile
+(``hasWordSync`` / ``lyricsfile``).  The API asks clients to send an
 identifiable User-Agent and limits traffic to ~5 requests/second.
 
 Endpoints:
   * ``GET /api/v2/search?q=<query>``  → lightweight track list
-  * ``GET /api/get/<id>``             → full record with ``plainLyrics`` and
-                                        ``syncedLyrics`` (LRC)
+  * ``GET /api/get/<id>``             → full record with ``plainLyrics``,
+                                        ``syncedLyrics`` (LRC), and
+                                        ``lyricsfile`` (Lyricsfile YAML)
 """
 
 from __future__ import annotations
@@ -17,8 +19,8 @@ from typing import Any, Optional
 from .. import __version__
 from ..normalize import token_similarity
 from .base import Provider, ProviderUnavailable
-from .models import Lyrics, TrackMatch
-from .parsing import lyrics_from_text
+from .models import Lyrics, LyricsType, TrackMatch
+from .parsing import lyrics_from_text, parse_lyricsfile
 
 log = logging.getLogger(__name__)
 
@@ -81,6 +83,16 @@ class LrcLibProvider(Provider):
             return None
         if not isinstance(data, dict):
             return None
+        # Word-synced Lyricsfile wins over the legacy LRC/plain fields.
+        # A malformed lyricsfile parses to None and the fallbacks below apply.
+        parsed_lyricsfile = None
+        lyricsfile = data.get("lyricsfile")
+        if isinstance(lyricsfile, str) and lyricsfile.strip():
+            parsed_lyricsfile = parse_lyricsfile(lyricsfile, self.name)
+            if (parsed_lyricsfile is not None
+                    and parsed_lyricsfile.type == LyricsType.WORD
+                    and not parsed_lyricsfile.is_empty()):
+                return parsed_lyricsfile
         # Prefer line-synced LRC, then plain text.
         synced = data.get("syncedLyrics")
         if isinstance(synced, str) and synced.strip():
@@ -92,4 +104,5 @@ class LrcLibProvider(Provider):
             lyrics = lyrics_from_text(plain, self.name)
             if lyrics is not None and not lyrics.is_empty():
                 return lyrics
-        return None
+        # Last resort: a non-word Lyricsfile result (SYNCED/PLAIN).
+        return parsed_lyricsfile
