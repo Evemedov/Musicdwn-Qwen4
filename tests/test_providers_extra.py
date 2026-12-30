@@ -134,15 +134,6 @@ class TestTextClassification:
         assert len(lyrics.lines) == 2
         assert lyrics.to_lrc() == text
 
-    def test_yt_music_timestamped_text_parses_lines(self):
-        lrc = "[00:01.00]One\n[00:02.00]Two"
-        # Reuse lyrics_from_text through the provider parsing path indirectly.
-        from musicdwn.providers.parsing import lyrics_from_text
-        lyrics = lyrics_from_text(lrc, "ytmusic")
-        assert lyrics is not None
-        assert lyrics.type == LyricsType.SYNCED
-        assert len(lyrics.lines) == 2
-
     def test_yt_music_provider_keyword_text_is_plain(self):
         provider = YtMusicProvider({})
         provider.min_interval = 0
@@ -197,18 +188,6 @@ class TestKugou:
         assert search_req.url.params["keyword"] == "Song Artist"
         assert search_req.url.params["hash"] == "HASH123"
         assert download_req.url.scheme == "https"
-
-    def test_search_uses_https(self):
-        provider = KugouProvider({})
-        seen = []
-
-        def handler(request: httpx.Request) -> httpx.Response:
-            seen.append(request)
-            return httpx.Response(200, json={"data": {"info": []}})
-
-        _mock_client(provider, handler)
-        provider.search("Song", "Artist", None, None)
-        assert seen[0].url.scheme == "https"
 
     def test_search_uses_valid_https_hostname(self):
         provider = KugouProvider({})

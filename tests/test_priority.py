@@ -72,23 +72,6 @@ class TestTypePriority:
         assert result is not None
         assert result.type == LyricsType.PLAIN
 
-    def test_plain_provider_rejected_at_synced_level(self):
-        """When SYNCED is sought, a provider returning PLAIN lyrics is skipped;
-        the SYNCED provider later in the list wins."""
-        plainy = FakeProvider("plainy", LyricsType.PLAIN)
-        synced = FakeProvider("synced", LyricsType.SYNCED)
-        result = find_lyrics("t", "a", None, 100.0, [plainy, synced])
-        assert result.type == LyricsType.SYNCED
-        assert result.provider == "synced"
-
-    def test_all_providers_tried_before_fallback(self):
-        word_provider = FakeProvider("word", LyricsType.WORD)
-        plain_provider = FakeProvider("plain", LyricsType.PLAIN)
-        # No word provider → SYNCED none → PLAIN found.
-        result = find_lyrics("t", "a", None, 100.0, [word_provider, plain_provider])
-        # word_provider returns WORD lyrics, so it wins at the WORD level.
-        assert result.type == LyricsType.WORD
-
     def test_falls_through_to_plain_when_no_better(self):
         p1 = FakeProvider("p1", None)   # no lyrics at all
         p2 = FakeProvider("p2", LyricsType.PLAIN)

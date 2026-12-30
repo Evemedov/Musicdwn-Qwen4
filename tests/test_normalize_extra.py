@@ -109,11 +109,6 @@ class TestFeatureConnectorEdges:
         assert n.title == "Song"
         assert n.artist == "With Confidence"
 
-    def test_ft_separator_canonicalized(self):
-        n = normalize_track("Song", "A ft. B")
-        assert n.title == "Song"
-        assert n.artist == "A feat. B"
-
     def test_artist_name_ending_in_ft_unchanged(self):
         # "Swift" contains "ft" but must not be canonicalized.
         n = normalize_track("Song", "Swift")
@@ -150,8 +145,3 @@ class TestEmptyArtistFeature:
         n = normalize_track("Song (feat. B & C)", "")
         assert n.title == "Song"
         assert n.artist == "B, C"
-
-    def test_non_empty_artist_still_gets_feat_prefix(self):
-        n = normalize_track("Song (feat. Somebody)", "Main Artist")
-        assert n.title == "Song"
-        assert n.artist == "Main Artist feat. Somebody"

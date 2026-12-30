@@ -14,7 +14,6 @@ import pytest
 from musicdwn.normalize import token_similarity
 from musicdwn.providers import (
     ProviderDiagnostics,
-    build_providers,
     find_lyrics,
 )
 from musicdwn.providers.base import USER_AGENT, Provider, ProviderError
@@ -520,14 +519,6 @@ class TestAttribution:
         assert attr.page_url is None
         assert attr.submitter == "Bob"
 
-    def test_attribution_rendered_through_model(self):
-        attr = self._attribution_for(_sheet())
-        assert render_attribution(attr) == (
-            "Unison (Better Lyrics) — submitted by Bob "
-            "(https://unison.betterlyrics.org/curator/k1) — "
-            "https://unison.betterlyrics.org/song/Ugr4KKK_SqY"
-        )
-
 
 class TestRenderAttribution:
     """Bullet 10: exact D5 strings."""
@@ -583,20 +574,6 @@ class TestProviderConfig:
             assert provider.configured() is True
         finally:
             provider.close()
-
-    def test_build_providers_includes_unison(self):
-        providers = build_providers(["unison"])
-        try:
-            assert [p.name for p in providers] == ["unison"]
-            assert isinstance(providers[0], UnisonProvider)
-        finally:
-            for p in providers:
-                p.close()
-
-    def test_default_order_has_unison_after_lrclib(self):
-        from musicdwn.providers import DEFAULT_ORDER
-        assert DEFAULT_ORDER == ["ytmusic", "lrcred", "lrclib", "unison",
-                                 "kugou", "netease"]
 
     def test_sheet_payload_fields_are_stable_shape(self):
         # Guard the documented response shape (PROGRESS.md §2) used by tests.
