@@ -137,6 +137,9 @@ class Lyrics:
         Line-synced lyrics render as standard ``[mm:ss.xx]text`` lines.
         Word-synced lyrics render as *enhanced* LRC: a line timestamp
         followed by nested inline word timestamps ``<mm:ss.xx>word``.
+        Empty lines (instrumental-gap markers, PROGRESS.md plan) render as
+        a bare ``[mm:ss.xx]`` with no text and no inline stamps — players
+        render their own symbol for them.
         """
         if self.type == LyricsType.PLAIN:
             return self.text
@@ -156,6 +159,9 @@ class Lyrics:
                 if not parts:
                     continue
                 out.append(format_timestamp(line.start) + "".join(parts))
+            elif not line.text.strip():
+                # Instrumental gap: bare timestamp only, never ``<...>``.
+                out.append(format_timestamp(line.start))
             else:
                 out.append(format_timestamp(line.start) + line.text)
         return "\n".join(out)

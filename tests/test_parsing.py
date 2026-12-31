@@ -12,8 +12,10 @@ from musicdwn.providers.models import (
 from musicdwn.providers.parsing import (
     classify_text,
     has_lrc_timestamps,
+    insert_instrumental_gaps,
     lyrics_from_lrc,
     lyrics_from_text,
+    parse_enhanced_lrc,
     parse_lrc,
     parse_lyricsfile,
     parse_tlayered,
@@ -323,15 +325,22 @@ class TestLyricsfile:
         assert lyrics is not None
         assert lyrics.type == LyricsType.WORD
         assert lyrics.provider == "lrclib"
-        assert len(lyrics.lines) == 2
+        # The 22.59 s silence (end_ms 28380 → start_ms 50970) becomes an
+        # explicit instrumental-gap line between the two sung lines.
+        assert len(lyrics.lines) == 3
+        assert lyrics.lines[1].text == ""
+        assert lyrics.lines[1].words is None
 
     def test_line_timings(self):
         lyrics = parse_lyricsfile(LYRICSFILE_WORD_SAMPLE)
         assert lyrics is not None
         assert lyrics.lines[0].start == 25.64
         assert lyrics.lines[0].end == 28.38
-        assert lyrics.lines[1].start == 50.97
-        assert lyrics.lines[1].end == 53.93
+        # Gap marker spans the silence.
+        assert lyrics.lines[1].start == 28.38
+        assert lyrics.lines[1].end == 50.97
+        assert lyrics.lines[2].start == 50.97
+        assert lyrics.lines[2].end == 53.93
 
     def test_word_text_and_timings(self):
         lyrics = parse_lyricsfile(LYRICSFILE_WORD_SAMPLE)
@@ -344,7 +353,7 @@ class TestLyricsfile:
         ]
         assert first.words[-1].end is None
 
-        second = lyrics.lines[1]
+        second = lyrics.lines[2]
         assert second.words is not None
         assert [w.text for w in second.words] == [
             "Just", "got", "an", "e-", "mail,", "again",
@@ -357,7 +366,7 @@ class TestLyricsfile:
     def test_no_space_before_glued_fragment(self):
         lyrics = parse_lyricsfile(LYRICSFILE_WORD_SAMPLE)
         assert lyrics is not None
-        second = lyrics.lines[1]
+        second = lyrics.lines[2]
         assert second.words is not None
         by_text = {w.text: w for w in second.words}
         assert by_text["mail,"].no_space_before is True
@@ -373,12 +382,13 @@ class TestLyricsfile:
     def test_line_text_is_join_of_words(self):
         lyrics = parse_lyricsfile(LYRICSFILE_WORD_SAMPLE)
         assert lyrics is not None
-        for line in lyrics.lines:
-            assert line.words is not None
+        content = [line for line in lyrics.lines if line.words]
+        assert len(content) == 2
+        for line in content:
             assert line.text == join_words(line.words)
         assert lyrics.lines[0].text == \
             "Starting my winter"
-        assert lyrics.lines[1].text == \
+        assert lyrics.lines[2].text == \
             "Just got an e-mail, again"
 
     def test_to_lrc_inline_stamps_and_roundtrip(self):
@@ -389,6 +399,8 @@ class TestLyricsfile:
         assert "<00:25.64>Starting" in rendered
         assert "<00:51.83>e-" in rendered
         assert "<00:51.97>mail," in rendered
+        # The gap line renders as a bare timestamp, never with inline stamps.
+        assert "[00:28.38]\n" in rendered
         again = lyrics_from_text(rendered, "lrclib")
         assert again is not None
         assert again.type == LyricsType.WORD
@@ -464,3 +476,244 @@ class TestLyricsfile:
     def test_empty_is_none(self):
         assert parse_lyricsfile("") is None
         assert parse_lyricsfile("   \n") is None
+
+
+TTML_GAP_SAMPLE = """<?xml version="1.0" encoding="utf-8"?>
+<tt xmlns="http://www.w3.org/ns/ttml"
+    xmlns:tts="http://www.w3.org/ns/ttml#styling"
+    xmlns:itunes="http://musicitunes.com/2009/09/ttmlProfile"
+    tts:extendSigs="all" itunes:timing="Line">
+  <body>
+    <div begin="150.930" end="152.486">
+      <p begin="150.930" end="152.486">
+        <span begin="150.930" end="152.486">Freeze</span>
+      </p>
+    </div>
+    <div begin="168.076" end="200.000">
+      <p begin="168.076" end="172.000">
+        <span begin="168.076" end="169.500">Don't</span>
+        <span begin="169.500" end="172.000">curse</span>
+      </p>
+    </div>
+  </body>
+</tt>"""
+
+
+class TestInstrumentalGaps:
+    """Instrumental-gap markers: empty timestamped lines (PROGRESS.md plan).
+
+    A gap between two sung lines becomes an empty ``LyricsLine`` when the
+    previous line's end is known and the silence is ≥ 5.0 s.  Gap lines are
+    rendered as a bare ``[mm:ss.xx]``; ``Lyrics.text`` keeps filtering them.
+    """
+
+    # --- helper semantics -------------------------------------------------
+
+    def test_boundary_exactly_five_seconds_inserts(self):
+        out = insert_instrumental_gaps([
+            LyricsLine(0.0, end=10.0, text="a"),
+            LyricsLine(15.0, text="b"),
+        ])
+        assert len(out) == 3
+        gap = out[1]
+        assert gap.text == ""
+        assert gap.start == 10.0
+        assert gap.end == 15.0
+
+    def test_boundary_just_under_five_seconds_does_not_insert(self):
+        out = insert_instrumental_gaps([
+            LyricsLine(0.0, end=10.0, text="a"),
+            LyricsLine(14.99, text="b"),
+        ])
+        assert len(out) == 2
+        assert all(line.text for line in out)
+
+    def test_unknown_previous_end_prevents_insertion(self):
+        out = insert_instrumental_gaps([
+            LyricsLine(0.0, end=None, text="a"),
+            LyricsLine(30.0, text="b"),
+        ])
+        assert len(out) == 2
+
+    def test_leading_and_trailing_empties_removed(self):
+        out = insert_instrumental_gaps([
+            LyricsLine(5.0, text=""),
+            LyricsLine(8.0, text="a"),
+            LyricsLine(20.0, text="b"),
+            LyricsLine(30.0, text=""),
+        ])
+        assert [line.text for line in out] == ["a", "b"]
+
+    def test_consecutive_empties_collapsed(self):
+        out = insert_instrumental_gaps([
+            LyricsLine(8.0, text="a"),
+            LyricsLine(10.0, text=""),
+            LyricsLine(11.0, text=""),
+            LyricsLine(12.0, text=""),
+            LyricsLine(20.0, text="b"),
+        ])
+        assert [line.text for line in out] == ["a", "", "b"]
+        # The kept marker keeps its own timestamp, no synthesized duplicate.
+        assert out[1].start == 10.0
+
+    def test_explicit_marker_in_gap_interval_not_duplicated(self):
+        # A source-supplied empty line inside what would be the gap interval
+        # is kept; no second empty line is synthesized for the same gap.
+        out = insert_instrumental_gaps([
+            LyricsLine(0.0, end=10.0, text="a"),
+            LyricsLine(12.0, text=""),
+            LyricsLine(20.0, text="b"),
+        ])
+        assert [line.text for line in out] == ["a", "", "b"]
+        assert out[1].start == 12.0
+
+    # --- parser integration ------------------------------------------------
+
+    def test_standard_lrc_keeps_explicit_blank_lines(self):
+        # Standard LRC has no end times, so gaps cannot be synthesized —
+        # but explicit blank timed lines from the source are preserved.
+        lines = parse_lrc(
+            "[00:10.00]First\n[00:12.34] \n[00:20.00]Second")
+        assert [(line.start, line.text) for line in lines] == [
+            (10.0, "First"), (12.34, ""), (20.0, "Second"),
+        ]
+
+    def test_lrc_blank_lines_render_bare_and_filter_from_text(self):
+        lyrics = lyrics_from_lrc(
+            "[00:10.00]First\n[00:12.34]\n[00:20.00]Second", "test")
+        assert lyrics is not None
+        rendered = lyrics.to_lrc()
+        assert rendered == "[00:10.00]First\n[00:12.34]\n[00:20.00]Second"
+        # Plain rendering is unchanged: gap lines are filtered out.
+        assert lyrics.text == "First\nSecond"
+        assert not lyrics.is_empty()
+
+    def test_lrc_roundtrip_preserves_blank_line(self):
+        lyrics = lyrics_from_lrc(
+            "[00:10.00]First\n[00:12.34]\n[00:20.00]Second", "test")
+        assert lyrics is not None
+        again = lyrics_from_lrc(lyrics.to_lrc(), "test")
+        assert again is not None
+        assert [(line.start, line.text) for line in again.lines] == [
+            (10.0, "First"), (12.34, ""), (20.0, "Second"),
+        ]
+
+    def test_ttml_inserts_gap_at_five_seconds(self):
+        xml = textwrap.dedent("""\
+            <?xml version="1.0"?>
+            <tt xmlns="http://www.w3.org/ns/ttml"><body><div>
+              <p begin="00:00:10.000" end="00:00:12.000">Line one</p>
+              <p begin="00:00:17.000" end="00:00:20.000">Line two</p>
+            </div></body></tt>""")
+        lyrics = parse_ttml(xml, provider="lrcred")
+        assert lyrics is not None
+        assert len(lyrics.lines) == 3
+        gap = lyrics.lines[1]
+        assert gap.text == ""
+        assert gap.start == 12.0
+        assert gap.end == 17.0
+
+    def test_ttml_below_five_seconds_no_gap(self):
+        xml = textwrap.dedent("""\
+            <?xml version="1.0"?>
+            <tt xmlns="http://www.w3.org/ns/ttml"><body><div>
+              <p begin="00:00:10.000" end="00:00:12.000">Line one</p>
+              <p begin="00:00:16.900" end="00:00:20.000">Line two</p>
+            </div></body></tt>""")
+        lyrics = parse_ttml(xml, provider="lrcred")
+        assert lyrics is not None
+        assert len(lyrics.lines) == 2
+        assert all(line.text for line in lyrics.lines)
+
+    def test_ttml_gap_across_divs(self):
+        # Reported shape: end-of-div 152.486 → begin-of-next-div 168.076.
+        lyrics = parse_ttml(TTML_GAP_SAMPLE, provider="lrcred")
+        assert lyrics is not None
+        assert lyrics.type == LyricsType.WORD
+        assert len(lyrics.lines) == 3
+        first, gap, second = lyrics.lines
+        assert (first.start, first.end) == (150.93, 152.486)
+        assert gap.text == ""
+        assert (gap.start, gap.end) == (152.486, 168.076)
+        assert (second.start, second.end) == (168.076, 172.0)
+
+    def test_ttml_gap_line_has_no_inline_stamps(self):
+        lyrics = parse_ttml(TTML_GAP_SAMPLE, provider="lrcred")
+        assert lyrics is not None
+        rendered = lyrics.to_lrc()
+        lines = rendered.splitlines()
+        gap_lines = [ln for ln in lines if ln.startswith("[") and "<" not in ln]
+        assert len(gap_lines) == 1
+        assert gap_lines[0] == "[02:32.49]"
+
+    def test_enhanced_lrc_captures_trailing_end_stamp(self):
+        # lrc.red shape: "...Freeze<02:32.49>" — the trailing text-less
+        # stamp is the line's end, enabling gap synthesis.
+        lyrics = parse_enhanced_lrc(
+            "[02:30.93]<02:30.93>Freeze<02:32.49>\n"
+            "[02:48.08]<02:48.08>Don't <02:48.40>curse",
+            "lrcred")
+        assert lyrics is not None
+        first = lyrics.lines[0]
+        assert first.end == 152.49
+        assert first.words[-1].end == 152.49
+        # The 15.6 s silence becomes an explicit gap line.
+        assert len(lyrics.lines) == 3
+        gap = lyrics.lines[1]
+        assert gap.text == ""
+        assert gap.start == 152.49
+        assert gap.end == lyrics.lines[2].start
+
+    def test_enhanced_lrc_gap_roundtrip_stays_word(self):
+        lyrics = parse_enhanced_lrc(
+            "[02:30.93]<02:30.93>Freeze<02:32.49>\n"
+            "[02:48.08]<02:48.08>Don't <02:48.40>curse",
+            "lrcred")
+        assert lyrics is not None
+        rendered = lyrics.to_lrc()
+        assert "[02:32.49]\n" in rendered
+        again = lyrics_from_text(rendered, "lrcred")
+        assert again is not None
+        assert again.type == LyricsType.WORD
+        assert [line.text for line in again.lines] == \
+            [line.text for line in lyrics.lines]
+        assert again.lines[1].text == ""
+
+    def test_lyricsfile_end_ms_gap(self):
+        sample = textwrap.dedent("""\
+            version: '1.0'
+            metadata:
+              instrumental: false
+            lines:
+            - text: First line
+              start_ms: 1000
+              end_ms: 2000
+            - text: Second line
+              start_ms: 10000
+              end_ms: 12000
+            """)
+        lyrics = parse_lyricsfile(sample)
+        assert lyrics is not None
+        assert len(lyrics.lines) == 3
+        gap = lyrics.lines[1]
+        assert gap.text == ""
+        assert (gap.start, gap.end) == (2.0, 10.0)
+
+    def test_tlayered_gap_from_entry_durations(self):
+        import json as _json
+        payload = _json.dumps([
+            {"txt": "Hello\n", "ss": {"start": 1000, "dur": 400}},
+            {"txt": "World", "ss": {"start": 20000, "dur": 300}},
+        ])
+        lyrics = parse_tlayered(payload)
+        assert lyrics is not None
+        assert len(lyrics.lines) == 3
+        gap = lyrics.lines[1]
+        assert gap.text == ""
+        assert gap.start == 1.4
+        assert gap.end == 20.0
+
+    def test_gap_only_lyrics_is_empty(self):
+        # A document with nothing but empty timed lines yields no lyrics.
+        lyrics = lyrics_from_text("[00:10.00]\n[00:20.00]\n", "test")
+        assert lyrics is None

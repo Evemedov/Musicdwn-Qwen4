@@ -199,6 +199,16 @@ run.
   extended attribute `user.musicdwn.sidecar=1`; on re-runs an `.lrc` counts
   only if it parses as timestamped LRC and a `.txt` only if it is non-empty
   and marked, so unrelated text files are not mistaken for lyrics.
+- **Instrumental gaps**: timed lyrics (word-synced and line-synced) may
+  contain empty timestamped lines (`[mm:ss.xx]` with no text and no inline
+  word timestamps) marking unsung breaks in the music; players render their
+  own dots/note symbol for them. Explicit empty timed lines from a source
+  (e.g. lrclib) are preserved. When a line end time is known (TTML `<p end>`,
+  enhanced-LRC trailing end stamp, Lyricsfile `end_ms`, netease durations),
+  a gap of **>= 5 seconds** between two consecutive sung lines gets an empty
+  line at the previous line end. Markers are only inserted between sung
+  lines — never before the first line or after the last line — and
+  consecutive duplicate empty lines are collapsed.
 - **Attribution (`LYRICS_SOURCE`)**: when embedded lyrics carry attribution
   (Unison / Better Lyrics sheets must be credited), metadata mode writes a
   `LYRICS_SOURCE` tag beside `LYRICS`. The value comes from a single shared
@@ -232,6 +242,9 @@ Descriptive tags and cover art are written separately from lyrics — see
 - [x] `LYRICS_SOURCE` attribution written + read-back exact in opus, mp3
       and m4a; stale tag removed on re-embed without attribution; sidecar
       mode writes none (offline unit tests).
+- [x] Instrumental-gap markers (empty timed lines, >= 5 s, between lines)
+      parsed, rendered, and round-tripped in TTML, enhanced LRC, LRC,
+      Lyricsfile and tlayered (`tests/test_parsing.py`).
 
 ### 2.7 File metadata (tags + cover art)
 

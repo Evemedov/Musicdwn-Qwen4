@@ -73,9 +73,6 @@ python -m venv .venv
 | `1` | partial success — some tracks downloaded but lyrics were not found (not used with `--no-lyrics`) |
 | `2` | error — download/embed failures, invalid configuration, or nothing processed |
 
-With `--no-lyrics`, lyrics are neither searched nor inspected; the summary
-counts no tracks in the with/without-lyrics columns.
-
 ## Configuration
 
 Everything is optional — defaults work out of the box. Precedence:
@@ -125,10 +122,6 @@ unrelated title/artist candidates are filtered out. Default order:
 | ytmusic | `pip install ytmusicapi` | YouTube Music's own lyrics; falls back to metadata search |
 | spotify | — | experimental scraping, **opt-in only**; expected to break at times |
 
-`--provider`, `MUSICDWN_PROVIDERS` and the config `order` **replace** the
-whole provider order, so a custom override must list `unison` explicitly if
-you want it.
-
 Word-synced lyrics are embedded as **enhanced LRC** (one timestamp per word);
 after writing, lyrics are read back and verified — a failed verification
 exits non-zero. When embedded lyrics carry attribution (e.g. Unison's
@@ -154,7 +147,7 @@ tags.
 .venv/bin/python -m pytest tests/ -q
 ```
 
-The end-to-end tag read-back and Unison lyrics tests are network-gated; opt
+The end-to-end tests are network-gated; opt
 in with `MUSICDWN_E2E=1`.
 
 ---
