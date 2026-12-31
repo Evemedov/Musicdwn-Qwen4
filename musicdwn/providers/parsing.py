@@ -60,11 +60,80 @@ def classify_text(text: str) -> LyricsType:
     return LyricsType.SYNCED if has_lrc_timestamps(text) else LyricsType.PLAIN
 
 
+#: Minimum silence between two sung lines (seconds) that becomes an explicit
+#: empty timestamped lyric line marking an instrumental gap (PROGRESS.md
+#: plan: ``next_line.start - previous_line.end >= 5.0``).
+MIN_INSTRUMENTAL_GAP = 5.0
+
+
+def _is_gap_line(line: LyricsLine) -> bool:
+    """True for empty timestamped lines (instrumental-gap markers)."""
+    return not line.words and not (line.text or "").strip()
+
+
+def insert_instrumental_gaps(
+        lines: list[LyricsLine],
+        min_gap: float = MIN_INSTRUMENTAL_GAP,
+) -> list[LyricsLine]:
+    """Normalize explicit gap markers and synthesize missing ones.
+
+    Timed lyrics may carry *empty* timestamped lines (``[mm:ss.xx]`` with no
+    text) marking instrumental breaks so players can clear the previous line
+    and render their own symbol.  This helper:
+
+    - drops empty lines before the first and after the last non-empty line,
+    - collapses consecutive duplicate empty lines,
+    - keeps an explicit empty timed line that sits between two sung lines
+      (the source's own gap marker — never duplicated),
+    - inserts an empty ``LyricsLine(start=prev_end, end=next_start)`` between
+      two consecutive non-empty lines when the previous line's end is known
+      and ``next_start - prev_end >= min_gap``.
+
+    Standard LRC without end times cannot infer gaps; explicit blank timed
+    lines from the source (e.g. lrclib) cover that case.
+    """
+    # Trim leading/trailing empties and collapse consecutive duplicates.
+    cleaned: list[LyricsLine] = []
+    for line in lines:
+        if _is_gap_line(line):
+            if not cleaned or _is_gap_line(cleaned[-1]):
+                continue
+            cleaned.append(line)
+        else:
+            cleaned.append(line)
+    while cleaned and _is_gap_line(cleaned[-1]):
+        cleaned.pop()
+
+    result: list[LyricsLine] = []
+    prev_content: Optional[LyricsLine] = None
+    marker_since_content = True  # no preceding content line yet
+    for line in cleaned:
+        if _is_gap_line(line):
+            # Explicit gap marker: keep it and suppress a synthesized one
+            # for the same interval.
+            result.append(line)
+            marker_since_content = True
+            continue
+        if (prev_content is not None
+                and prev_content.end is not None
+                and not marker_since_content
+                and line.start - prev_content.end >= min_gap):
+            result.append(LyricsLine(
+                start=prev_content.end, end=line.start, text=""))
+        result.append(line)
+        prev_content = line
+        marker_since_content = False
+    return result
+
+
 def parse_lrc(text: str) -> list[LyricsLine]:
     """Parse standard LRC into timed lines.
 
     Metadata tags (``[ar:...]`` etc.) and non-timestamp lines are ignored.
     A single physical line carrying several timestamps is expanded.
+    Explicitly timestamped lines with an empty body (``[02:32.34] ``) are
+    preserved as empty lines — they mark instrumental gaps; see
+    :func:`insert_instrumental_gaps`.
     """
     lines: list[LyricsLine] = []
     for raw in text.splitlines():
@@ -84,12 +153,11 @@ def parse_lrc(text: str) -> list[LyricsLine]:
             # Multi-timestamp line: every stamp in the run shares the body
             # that follows the LAST stamp in the run.
             body = stripped[stamps[run_end - 1].end():].strip()
-            if body:
-                for stamp in stamps[:run_end]:
-                    minutes = int(stamp.group(1))
-                    seconds = float(stamp.group(2))
-                    start = minutes * 60 + seconds
-                    lines.append(LyricsLine(start=start, end=None, text=body))
+            for stamp in stamps[:run_end]:
+                minutes = int(stamp.group(1))
+                seconds = float(stamp.group(2))
+                start = minutes * 60 + seconds
+                lines.append(LyricsLine(start=start, end=None, text=body))
             continue
         for i, stamp in enumerate(stamps):
             minutes = int(stamp.group(1))
@@ -98,9 +166,8 @@ def parse_lrc(text: str) -> list[LyricsLine]:
             end_pos = stamp.end()
             next_pos = stamps[i + 1].start() if i + 1 < len(stamps) else len(stripped)
             body = stripped[end_pos:next_pos].strip()
-            if body:
-                lines.append(LyricsLine(start=start, end=None, text=body))
-    return lines
+            lines.append(LyricsLine(start=start, end=None, text=body))
+    return insert_instrumental_gaps(lines)
 
 
 def lyrics_from_lrc(text: str, provider: str) -> Optional[Lyrics]:
@@ -118,7 +185,13 @@ def lyrics_from_lrc(text: str, provider: str) -> Optional[Lyrics]:
 
 
 def parse_enhanced_lrc(text: str, provider: str) -> Optional[Lyrics]:
-    """Parse enhanced LRC (line timestamps + inline ``<mm:ss.xx>`` words)."""
+    """Parse enhanced LRC (line timestamps + inline ``<mm:ss.xx>`` words).
+
+    Empty timed lines are preserved (instrumental-gap markers).  A trailing
+    text-less inline stamp (lrc.red's end-of-line marker, e.g.
+    ``...Freeze<02:32.49>``) is captured as the line's end time instead of
+    being ignored.
+    """
     lines: list[LyricsLine] = []
     any_words = False
     for raw in text.splitlines():
@@ -131,10 +204,13 @@ def parse_enhanced_lrc(text: str, provider: str) -> Optional[Lyrics]:
         line_start = int(match.group(1)) * 60 + float(match.group(2))
         body = match.group(3)
         stamps = list(_WORD_STAMP_RE.finditer(body))
-        if not stamps:
-            if body.strip():
-                lines.append(LyricsLine(start=line_start, text=body.strip()))
-            continue
+        # lrc.red appends a trailing text-less <mm:ss.xx> stamp marking the
+        # end of the line's singing; use it as the line end (falls back to
+        # the last word's end, which is None without such a stamp).
+        line_end: Optional[float] = None
+        if stamps and not body[stamps[-1].end():].strip():
+            line_end = (int(stamps[-1].group(1)) * 60
+                        + float(stamps[-1].group(2)))
         words: list[LyricsWord] = []
         prev_had_space = True
         first = True
@@ -144,21 +220,33 @@ def parse_enhanced_lrc(text: str, provider: str) -> Optional[Lyrics]:
             raw_text = body[stamp.end():next_pos]
             word_text = raw_text.strip()
             if word_text:
+                # A word ends when the next stamp begins; the final word's
+                # end is only known via a trailing stamp (set below).
+                w_end = (int(stamps[i + 1].group(1)) * 60
+                         + float(stamps[i + 1].group(2))) if i + 1 < len(stamps) else None
                 words.append(LyricsWord(
                     start=w_start,
-                    end=None,
+                    end=w_end,
                     text=word_text,
                     no_space_before=bool(not first and not prev_had_space),
                 ))
                 first = False
             if raw_text:
                 prev_had_space = raw_text[-1].isspace()
+        if line_end is not None and words:
+            words[-1].end = line_end
         if words:
             any_words = True
             lines.append(LyricsLine(
-                start=line_start, text=join_words(words), words=words))
-        elif body.strip():
-            lines.append(LyricsLine(start=line_start, text=body.strip()))
+                start=line_start, end=line_end,
+                text=join_words(words), words=words))
+        else:
+            # No word text: a plain timestamped line — or an empty timed
+            # line (gap marker), including bodies carrying only stamps.
+            plain = _WORD_STAMP_RE.sub("", body).strip() if stamps else body.strip()
+            lines.append(LyricsLine(
+                start=line_start, end=line_end, text=plain))
+    lines = insert_instrumental_gaps(lines)
     if not lines:
         return None
     return Lyrics(
@@ -207,7 +295,8 @@ def parse_lyricsfile(text: str, provider: str = "lrclib") -> Optional[Lyrics]:
     Spec: https://github.com/tranxuanthang/lyricsfile/blob/main/SPECIFICATION.md
     Timed ``lines`` with per-word timings yield ``LyricsType.WORD``; timed
     lines without words yield ``SYNCED``; otherwise a non-empty ``plain``
-    block is parsed via :func:`lyrics_from_text`.  ``metadata.offset_ms``
+    block is parsed via :func:`lyrics_from_text`.  Empty timed entries (no
+    usable text/words) are kept as instrumental-gap markers.  ``metadata.offset_ms``
     is intentionally ignored (its semantics are unresolved in the spec).
     """
     if not isinstance(text, str) or not text.strip():
@@ -264,16 +353,28 @@ def parse_lyricsfile(text: str, provider: str = "lrclib") -> Optional[Lyrics]:
                     no_space_before=no_space_before,
                 ))
                 prev_raw = raw
+        if line_end is None:
+            # No line-level end_ms: fall back to the last word's end_ms.
+            for w in reversed(words):
+                if w.end is not None:
+                    line_end = w.end
+                    break
         if words:
             lines.append(LyricsLine(
                 start=line_start, end=line_end,
                 text=join_words(words), words=words,
             ))
-        elif isinstance(entry.get("text"), str) and entry["text"].strip():
+        else:
+            # Timed entry without usable words: keep plain text — or an
+            # empty timed line (instrumental-gap marker) when there is none.
+            entry_text = entry.get("text")
+            entry_text = (
+                entry_text.strip() if isinstance(entry_text, str) else "")
             lines.append(LyricsLine(
-                start=line_start, end=line_end, text=entry["text"].strip(),
+                start=line_start, end=line_end, text=entry_text,
             ))
 
+    lines = insert_instrumental_gaps(lines)
     if lines:
         lyrics_type = (
             LyricsType.WORD
@@ -343,7 +444,8 @@ def _parse_ttml_p(elem: ElementTree.Element) -> Optional[LyricsLine]:
     if not timed_spans:
         text = "".join(elem.itertext()).strip()
         if not text:
-            return None
+            # Empty timed <p>: keep it as an instrumental-gap marker.
+            return LyricsLine(start=start, end=end, text="")
         return LyricsLine(start=start, end=end, text=text)
 
     words: list[LyricsWord] = []
@@ -374,11 +476,18 @@ def _parse_ttml_p(elem: ElementTree.Element) -> Optional[LyricsLine]:
         last_word_start = word_start
         prev = span
     if words:
+        if end is None:
+            # No <p end=...>: fall back to the last word's end.
+            for w in reversed(words):
+                if w.end is not None:
+                    end = w.end
+                    break
         return LyricsLine(start=start, end=end, text=join_words(words),
                           words=words)
     text = "".join(elem.itertext()).strip()
     if not text:
-        return None
+        # Empty timed <p>: keep it as an instrumental-gap marker.
+        return LyricsLine(start=start, end=end, text="")
     return LyricsLine(start=start, end=end, text=text)
 
 
@@ -387,6 +496,9 @@ def parse_ttml(xml_text: str, provider: str = "ttml") -> Optional[Lyrics]:
 
     Word-level ``<span>`` timing yields ``LyricsType.WORD``; documents with
     only ``<p>`` line timing (or untimed styling spans) yield ``SYNCED``.
+    Instrumental gaps between lines (including gaps between ``<div>``
+    groups) are marked with empty timestamped lines — see
+    :func:`insert_instrumental_gaps`.
     """
     try:
         root = ElementTree.fromstring(xml_text)
@@ -409,6 +521,7 @@ def parse_ttml(xml_text: str, provider: str = "ttml") -> Optional[Lyrics]:
             walk(child)
 
     walk(root)
+    lines = insert_instrumental_gaps(lines)
     if not lines:
         return None
     lyrics_type = LyricsType.WORD if word_count else LyricsType.SYNCED
@@ -439,9 +552,12 @@ def parse_tlayered(payload: object) -> Optional[Lyrics]:
     line_start: Optional[float] = None
     first_in_line = True
     pending_space = False
+    # End of the current line's last karaoke entry (ss.start + ss.dur);
+    # used so instrumental gaps between entries become visible.
+    line_entry_end: Optional[float] = None
 
     def close_line(end: Optional[float]) -> None:
-        nonlocal words, line_start, first_in_line, pending_space
+        nonlocal words, line_start, first_in_line, pending_space, line_entry_end
         if words:
             text = join_words(words)
             lines.append(LyricsLine(start=line_start or 0.0, end=end,
@@ -450,6 +566,7 @@ def parse_tlayered(payload: object) -> Optional[Lyrics]:
         line_start = None
         first_in_line = True
         pending_space = False
+        line_entry_end = None
 
     for entry in data:
         if not isinstance(entry, dict):
@@ -469,7 +586,10 @@ def parse_tlayered(payload: object) -> Optional[Lyrics]:
         chunks = txt.split("\n")
         for i, chunk in enumerate(chunks):
             if i > 0:
-                close_line(start)
+                # Line break: end the previous line at this entry's
+                # declared end (ss.dur) when known, else at the chunk's
+                # start.
+                close_line(end if end is not None else start)
             if not chunk:
                 continue
             stripped = chunk.strip()
@@ -492,7 +612,10 @@ def parse_tlayered(payload: object) -> Optional[Lyrics]:
             ))
             first_in_line = False
             pending_space = trailing_space
-    close_line(None)
+        if end is not None:
+            line_entry_end = end
+    close_line(line_entry_end)
     if not lines:
         return None
-    return Lyrics(type=LyricsType.WORD, provider="netease", lines=lines)
+    return Lyrics(type=LyricsType.WORD, provider="netease",
+                  lines=insert_instrumental_gaps(lines))
